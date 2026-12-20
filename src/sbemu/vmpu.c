@@ -680,6 +680,13 @@ void VMPU_GenSamples(int16_t* pcm16, int samples, int freq, BOOL domix)
         int nvoices, frames, allowed;
         fpu_save(fpu_buffer);
         VMPU_Process_Messages(TRUE);
+        // An ADPCM reference byte or a short resampler input may yield no PCM.
+        // Keep processing MIDI, but skip voice limiting and the per-frame cost.
+        if(samples <= 0)
+        {
+            fpu_restore(fpu_buffer);
+            return;
+        }
         nvoices = tsf_active_voice_count(tsfrenderer);
         frames = (samples + 1) / 2;
         if(nvoices > (int)vmpu_t_voicesmax) vmpu_t_voicesmax = nvoices;
