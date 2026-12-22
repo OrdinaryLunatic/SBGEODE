@@ -401,17 +401,15 @@ static long GEODE_getbufpos(struct mpxplay_audioout_info_s *aui)
  const uint32_t base=card->pcm_physical;
  const uint32_t size=aui->card_dmasize;
  uint32_t pointer=inl(port);
- uint32_t position;
+ uint32_t position=pointer-base;
 
- if(pointer<base)
-  goto invalid;
- position=pointer-base;
- if(position>=size){
-  /* BM0 can briefly report one-past PCM at the ring transition.
-     The JMP target may appear before the first PCM descriptor is ready. */
-  if(position!=size)
+ if(pointer<base || position>=size){
+  /* BM0 can report one-past PCM, then the JMP target, then PRD 0.
+     The first sample may already be the JMP target. Retry each once. */
+  if(pointer>=base && position==size)
+   pointer=inl(port);
+  else if(pointer!=card->prd[GEODE_PRDS].address)
    goto invalid;
-  pointer=inl(port);
   if(pointer==card->prd[GEODE_PRDS].address)
    pointer=inl(port);
   position=pointer-base;

@@ -1,4 +1,4 @@
-"""Exercise the linked DJGPP GEODE_setrate and GEODE_irq in Unicorn.
+"""Exercise the linked DJGPP BM0 setup, PCM cursor and IRQ code in Unicorn.
 
 Script ACC reads at descriptor boundaries. A PRD can already be latched when
 its flag changes in memory. These tests check scheduling, not real IRQ timing.
@@ -97,6 +97,54 @@ class BM0(Driver):
     def check(self, index):
         assert self.marked=={index}, (self.marked,index)
         assert self.table()==self.image({index}) and self.get(INDEX)==index
+
+
+def pcm_cursor(d):
+    # The mixer may first sample the JMP target, skipping one-past PCM.
+    # Check the exact port sequence, last good position and both counters.
+    end = PCM+SIZE
+    d.seed(7)
+    cases = 0
+
+    def telemetry(selector):
+        buf = TABLE+0x1000
+        assert d.call('GEODE_telemetry_read',d.aui,selector,buf)==1
+        return d.get(buf)
+
+    def check(seq, expected):
+        nonlocal cases
+        last = d.get(d.aui+92)
+        bad, recovered = telemetry(3), telemetry(26)
+        d.positions, d.reads, d.outs = list(seq), [], []
+        result = d.call('GEODE_getbufpos',d.aui)
+        assert result==(last if expected is None else expected), (seq,result,expected)
+        assert d.get(d.aui+92)==result
+        assert d.reads==[(0x60,4)]*len(seq) and not d.positions and not d.outs
+        assert telemetry(3)==bad+int(expected is None)
+        assert telemetry(26)==recovered+int(expected is not None and len(seq)>1)
+        d.check(7)
+        cases += 1
+
+    for i in range(N):
+        for pos in (i*SUB,(i+1)*SUB-1):
+            check([PCM+pos],pos)
+    for addr in (0,JMP-1,JMP+1,PCM-1,end+1,0xffffffff):
+        check([addr],None)
+    for prefix in ([JMP],[end],[end,JMP]):
+        for pos in (0,8,SUB-1):
+            check(prefix+[PCM+pos],pos)
+        for addr in (PCM-1,PCM+SUB,end-1,end,end+1,0xffffffff):
+            check(prefix+[addr],None)
+        if prefix[-1]==JMP:
+            check(prefix+[JMP],None)  # never retry a second JMP
+        d.put(PERIOD,0)
+        check(prefix+[PCM],None)
+        d.put(PERIOD,2*SUB)
+    d.put(d.aui+76,0)
+    check([JMP,PCM],None)
+    d.put(d.aui+76,SIZE)
+    check([PCM+2*SUB],2*SUB)
+    print('PASS',cases,'PCM cursor cases, bounded wrap reads, fallback and telemetry')
 
 
 def stall(d, baseline):
@@ -237,6 +285,7 @@ if __name__=='__main__':
         late(old,True)
         stall(old,True)
     driver = BM0(Path(sys.argv[1]))
+    pcm_cursor(driver)
     late(driver,False)
     stall(driver,False)
     boundaries(driver)
