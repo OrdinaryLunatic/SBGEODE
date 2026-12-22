@@ -31,6 +31,33 @@ static uint32_t HDPMIPT_NewStack[2];
 static QEMM_IODT_LINK HDPMIPT_IODT_header;
 static QEMM_IODT_LINK* HDPMIPT_IODT_Link = &HDPMIPT_IODT_header;
 
+// Games poll OPL status for timing. Avoid walking the DMA/PIC lists on
+// every access, even when OPL was installed last or enabled at runtime.
+enum { HDPMIPT_OPL_BASE = 0x388 };
+static QEMM_IOTRAP_HANDLER HDPMIPT_OPL[4];
+
+static QEMM_IOTRAP_HANDLER HDPMIPT_FindHandler(uint32_t port)
+{
+    for(QEMM_IODT_LINK* link = HDPMIPT_IODT_header.next; link; link = link->next)
+        for(int i = 0; i < link->count; ++i)
+            if(link->iodt[i].port == port)
+                return link->iodt[i].handler;
+    return NULL;
+}
+
+// Called after linking or unlinking, while the changed table is still
+// valid. Use the same first-match rule as the ordinary dispatch path.
+static void HDPMIPT_RefreshOPL(const QEMM_IODT_LINK* changed)
+{
+    for(int i = 0; i < changed->count; ++i)
+    {
+        uint32_t port = changed->iodt[i].port;
+        uint32_t index = port - HDPMIPT_OPL_BASE;
+        if(index < countof(HDPMIPT_OPL))
+            HDPMIPT_OPL[index] = HDPMIPT_FindHandler(port);
+    }
+}
+
 static uint16_t HDPMIPT_GetDS()
 {
     uint16_t ds;
@@ -51,21 +78,10 @@ static uint32_t __attribute__((noinline)) HDPMIPT_TrapHandler()
     );
 
     QEMM_TrapFlags |= QEMM_TF_PM;
-    //if(port >= 0 && port <= 0xF)
-        //_LOG("Trapped PM: %s %x\n", out ? "out" : "in", port);
-    QEMM_IODT_LINK* link = HDPMIPT_IODT_header.next;
-    while(link)
-    {
-        for(int i = 0; i < link->count; ++i)
-        {
-            //if(port>=0&&port<=0xF)
-            //    _LOG("port: %s %04x, %04x, %04x\n",out ? "out" : "in",port, link->iodt[i].port, value);
-            if(link->iodt[i].port == port)
-                return link->iodt[i].handler(port, value, out);
-        }
-        link = link->next;
-    }
-    return value;
+    uint32_t index = port - HDPMIPT_OPL_BASE;
+    QEMM_IOTRAP_HANDLER handler = index < countof(HDPMIPT_OPL)
+        ? HDPMIPT_OPL[index] : HDPMIPT_FindHandler(port);
+    return handler ? handler(port, value, out) : value;
 }
 
 static void __attribute__((naked)) HDPMIPT_TrapHandlerWrapper()
@@ -122,49 +138,38 @@ static int HDPMIPT_GetVendorEntry(HDPMIPT_ENTRY* entry)
 
 static uint32_t HDPMI_Internal_InstallTrap(const HDPMIPT_ENTRY* entry, int start, int end, void(*handler)(void))
 {
-    uint32_t handle = 0;
+    uint32_t handle;
     int count = end - start + 1;
-    asm(
-    "pushl %%ebx \n\t"
-    "pushl %%esi \n\t"
-    "pushl %%edi \n\t"
-    "pushl %1 \n\t pushl %2 \n\t" //"movl %1, %%esi \n\t" //ESI: starting port
-    "popl %%edi \n\t popl %%esi \n\t" //"movl %2, %%edi \n\t"    //EDI: port count
+    // Give the host the range in ESI/EDI and the callback in CX:EDX.
+    // CF signals failure. Define EAX on that path too.
+    asm volatile(
     "xor %%ecx, %%ecx \n\t"
-    "mov %%cs, %%cx \n\t" //CX: handler code seg
+    "mov %%cs, %%cx \n\t"
     "xor %%ebx, %%ebx \n\t"
-    "mov %%ds, %%bx \n\t" //BX: handler data seg
-    "movl %3, %%edx \n\t"  //EDX: handler addr
-    "movl $6, %%eax \n\t" //ax=6, install port trap
-    "lcall *%4\n\t"
-    "popl %%edi \n\t"
-    "popl %%esi \n\t"
-    "popl %%ebx \n\t"
-    "jc 1f \n\t"
-    "movl %%eax, %0 \n\t 1:"
-    :"=g"(handle)
-    :"g"(start),"g"(count),"g"(handler),"m"(*entry)
-    :"eax","ebx","ecx","edx","memory"
+    "mov %%ds, %%bx \n\t"
+    "movl $6, %%eax \n\t"
+    "lcall *%4 \n\t"
+    "jnc 1f \n\t"
+    "xorl %%eax, %%eax \n\t 1:"
+    :"=a"(handle), "+S"(start), "+D"(count), "+d"(handler)
+    :"m"(*entry)
+    :"ebx","ecx","cc","memory"
     );
     return handle;
 }
 
 static BOOL HDPMI_Internal_UninstallTrap(const HDPMIPT_ENTRY* entry, uint32_t handle)
 {
-    BOOL result = FALSE;
-    asm(
-    "movl %2, %%edx \n\t"  //EDX=handle
-    "movl $7, %%eax \n\t" //ax=7, unistall port trap
-    "lcall *%1\n\t"
-    "jc 1f \n\t"
-    "movl $1, %%eax \n\t"
-    "movb %%al, %0 \n\t"
-    "1: nop \n\t"
-    :"=m"(result)
-    :"m"(*entry),"m"(handle)
-    :"eax","ecx","edx","memory"
+    uint8_t ok;
+    asm volatile(
+    "movl $7, %%eax \n\t"
+    "lcall *%2 \n\t"
+    "setnc %0"
+    :"=qm"(ok), "+d"(handle)
+    :"m"(*entry)
+    :"eax","ecx","cc","memory"
     );
-    return result;
+    return ok;
 }
 
 BOOL HDPMIPT_Detect()
@@ -177,6 +182,7 @@ BOOL HDPMIPT_Detect()
 BOOL HDPMIPT_Install_IOPortTrap(uint16_t start, uint16_t end, QEMM_IODT* inputp iodt, uint16_t count, QEMM_IOPT* outputp iopt)
 {
     assert(iopt);
+    if(iopt->memory) return FALSE;
     if(HDPMIPT_IODT_header.next == NULL)
     {
         if(!HDPMIPT_GetVendorEntry(&HDPMIPT_Entry))
@@ -189,40 +195,53 @@ BOOL HDPMIPT_Install_IOPortTrap(uint16_t start, uint16_t end, QEMM_IODT* inputp 
         //_LOG("HDPMI vendor entry: %04x:%08x\n", HDPMIPT_Entry.es, HDPMIPT_Entry.edi);
     }
 
-    uint32_t handle = HDPMI_Internal_InstallTrap(&HDPMIPT_Entry, start, end, &HDPMIPT_TrapHandlerWrapper);
-    if(!handle)
-    {
-        _LOG("Failed to install HDPMI io port trap.\n");
-        return FALSE;
-    }
-    
-    if(HDPMIPT_IODT_header.next == NULL)
-    {
-        #if HDPMIPT_SWITCH_STACK
-        HDPMIPT_NewStack[0] = (uintptr_t)malloc(HDPMIPT_STACKSIZE) + HDPMIPT_STACKSIZE - 8;
-        HDPMIPT_NewStack[1] = HDPMIPT_GetDS();
-        #endif
-    }
-    
+    // Have storage for both the callback and the list before taking the trap.
     QEMM_IODT* Iodt = (QEMM_IODT*)malloc(sizeof(QEMM_IODT)*count);
-    memcpy(Iodt, iodt, sizeof(QEMM_IODT)*count);
-
     QEMM_IODT_LINK* newlink = (QEMM_IODT_LINK*)malloc(sizeof(QEMM_IODT_LINK));
+    #if HDPMIPT_SWITCH_STACK
+    void* stack = NULL;
+    if(!HDPMIPT_IODT_header.next)
+    {
+        stack = malloc(HDPMIPT_STACKSIZE);
+        if(!stack) goto fail;
+        HDPMIPT_NewStack[0] = (uintptr_t)stack + HDPMIPT_STACKSIZE - 8;
+        HDPMIPT_NewStack[1] = HDPMIPT_GetDS();
+    }
+    #endif
+    if(!Iodt || !newlink) goto fail;
+    memcpy(Iodt, iodt, sizeof(QEMM_IODT)*count);
+    uint32_t handle = HDPMI_Internal_InstallTrap(&HDPMIPT_Entry, start, end, &HDPMIPT_TrapHandlerWrapper);
+    if(!handle) goto fail;
+
     newlink->iodt = Iodt;
     newlink->count = count;
+    CLIS();
     newlink->prev = HDPMIPT_IODT_Link;
     newlink->next = NULL;
     HDPMIPT_IODT_Link->next = newlink;
     HDPMIPT_IODT_Link = newlink;
     iopt->memory = (uintptr_t)newlink;
     iopt->handle = handle;
+    HDPMIPT_RefreshOPL(newlink);
+    STIL();
     return TRUE;
+
+fail:
+    #if HDPMIPT_SWITCH_STACK
+    free(stack);
+    #endif
+    free(newlink);
+    free(Iodt);
+    return FALSE;
 }
 
 BOOL HDPMIPT_Uninstall_IOPortTrap(QEMM_IOPT* inputp iopt)
 {
     if(!iopt->memory)
         return TRUE;
+    // Keep the callback and its stack alive if the host still owns the trap.
+    if(!HDPMI_Internal_UninstallTrap(&HDPMIPT_Entry, iopt->handle))
+        return FALSE;
     CLIS();
     QEMM_IODT_LINK* link = (QEMM_IODT_LINK*)iopt->memory;
     iopt->memory = 0;
@@ -230,10 +249,9 @@ BOOL HDPMIPT_Uninstall_IOPortTrap(QEMM_IOPT* inputp iopt)
     if(link->next) link->next->prev = link->prev;
     if(HDPMIPT_IODT_Link == link)
         HDPMIPT_IODT_Link = link->prev;
+    HDPMIPT_RefreshOPL(link);
     STIL();
-    BOOL result = HDPMI_Internal_UninstallTrap(&HDPMIPT_Entry, iopt->handle);
-    if(!result)
-        _LOG("Failed to uninstall HDPMI io port trap.\n");
+    iopt->handle = 0;
     free(link->iodt);
     free(link);
     

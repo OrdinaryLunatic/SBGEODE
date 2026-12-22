@@ -667,17 +667,19 @@ static QEMM_IODT MAIN_VIRQ_IODT[4] =
     0xA1, &MAIN_IRQ,
 };
 
-static QEMM_IODT MAIN_SB_IODT[13] =
-{ //MAIN_Options[OPT_ADDR].value will be added at runtime
+// Keep all six FM aliases first so the remaining entries work without OPL.
+enum { MAIN_SB_FM_PORTS = 6 };
+static const QEMM_IODT MAIN_SB_IODT[] =
+{
     0x00, &MAIN_OPL3_388,
     0x01, &MAIN_OPL3_389,
     0x02, &MAIN_OPL3_38A,
     0x03, &MAIN_OPL3_38B,
+    0x08, &MAIN_OPL3_388,
+    0x09, &MAIN_OPL3_389,
     0x04, &MAIN_SB_MixerAddr,
     0x05, &MAIN_SB_MixerData,
     0x06, &MAIN_SB_DSP_Reset,
-    0x08, &MAIN_OPL3_388,
-    0x09, &MAIN_OPL3_389,
     0x0A, &MAIN_SB_DSP_Read,
     0x0C, &MAIN_SB_DSP_Write,
     0x0E, &MAIN_SB_DSP_ReadStatus,
@@ -700,6 +702,7 @@ QEMM_IOPT MAIN_VHDMA_IOPT_PM3;
 QEMM_IOPT MAIN_VIRQ_IOPT_PM1;
 QEMM_IOPT MAIN_VIRQ_IOPT_PM2;
 QEMM_IOPT MAIN_SB_IOPT_PM;
+static QEMM_IOPT MAIN_SB_DSP_IOPT_PM;
 
 // PC Speaker emulation IO trap handles.
 // Note: QEMM accepts the whole 3-port table in a single call, but HDPMI requires
@@ -889,11 +892,13 @@ static int MAIN_OPLHalfRate(void)
     return MAIN_CPUMHz < 450;
 }
 
-static void MAIN_InitOPL(int samplerate)
+static BOOL MAIN_InitOPL(int samplerate)
 {
     /* Calibration must finish before MAIN_CPUMHz is evaluated as an argument. */
     const int half = MAIN_OPLHalfRate();
-    OPL3EMU_Init(samplerate, half, MAIN_CPUMHz);
+    MAIN_OPLTail = 0;
+    QEMM_ResetOPL();
+    return OPL3EMU_Init(samplerate, half, MAIN_CPUMHz);
 }
 
 static void MAIN_InvokeIRQ(uint8_t irq) //generate virtual IRQ
@@ -1183,7 +1188,6 @@ update_serial_mpu_output()
     return err;
 }
 
-static BOOL OPLRMInstalled, OPLPMInstalled;
 static BOOL MAIN_TSRISRInstalled, MAIN_PMISRInstalled, MAIN_RMISRInstalled;
 static BOOL MAIN_IRQRoutingLocked;
 static BOOL MAIN_AudioStarted;
@@ -1295,7 +1299,7 @@ static void MAIN_Cleanup(void)
 #if SBEMU_PCSPEAKER
         &MAIN_PCSPEAKER_IOPT_61, &MAIN_PCSPEAKER_IOPT_PM,
 #endif
-        &MAIN_SB_IOPT_PM, &MAIN_VIRQ_IOPT_PM2, &MAIN_VIRQ_IOPT_PM1,
+        &MAIN_SB_DSP_IOPT_PM, &MAIN_SB_IOPT_PM, &MAIN_VIRQ_IOPT_PM2, &MAIN_VIRQ_IOPT_PM1,
         &MAIN_VHDMA_IOPT_PM3, &MAIN_VHDMA_IOPT_PM2, &MAIN_VHDMA_IOPT_PM1,
         &MAIN_VDMA_IOPT_PM3, &MAIN_VDMA_IOPT_PM2, &MAIN_VDMA_IOPT_PM1,
         &MPUIOPT_PM, &OPL3IOPT_PM,
@@ -1333,15 +1337,77 @@ static void MAIN_Cleanup(void)
     }
 }
 
-static int MAIN_Install(BOOL enableRM, BOOL enablePM, QEMM_IODT* SB_Iodt, int SB_IodtCount)
+// The host searches its own ranges before entering our PM dispatcher.
+// Keep the fixed OPL range in place across unrelated SB or RM changes.
+static BOOL MAIN_SetPMOPL(BOOL enabled)
 {
+    if(!enabled || (fm_aui.fm && fm_aui.fm_port == 0x388))
+        return HDPMIPT_Uninstall_IOPortTrap(&OPL3IOPT_PM);
+    if(OPL3IOPT_PM.memory)
+        return TRUE;
+    QEMM_IODT* fm = fm_aui.fm ? MAIN_HW_OPL3IODT : MAIN_OPL3IODT;
+    return HDPMIPT_Install_IOPortTrap(0x388, 0x38B, fm, 4, &OPL3IOPT_PM);
+}
+
+// Both trap managers copy the dispatch entries. Rebuild from relative ports
+// so a base change or a failed installation never shifts the table twice.
+static BOOL MAIN_SoundPortsDirty;
+static BOOL MAIN_SetSoundPorts(const struct MAIN_OPT* opt)
+{
+    const BOOL rm = opt[OPT_RM].value;
+    const BOOL pm = opt[OPT_PM].value;
+    const BOOL opl = opt[OPT_OPL].value;
+    const int base = opt[OPT_ADDR].value;
+    QEMM_IODT sb[countof(MAIN_SB_IODT)];
+    const int first = opl ? 0 : MAIN_SB_FM_PORTS;
+    for(int i = first; i < countof(sb); ++i)
+    {
+        sb[i] = MAIN_SB_IODT[i];
+        sb[i].port += base;
+    }
+
+    // Uninstall by actual ownership, even when the incoming option is off.
+    if(!MAIN_SetPMOPL(pm && opl) ||
+       !QEMM_Uninstall_IOPortTrap(&OPL3IOPT) ||
+       !HDPMIPT_Uninstall_IOPortTrap(&MAIN_SB_DSP_IOPT_PM) ||
+       !HDPMIPT_Uninstall_IOPortTrap(&MAIN_SB_IOPT_PM) ||
+       !QEMM_Uninstall_IOPortTrap(&MAIN_SB_IOPT))
+        return FALSE;
+
+    if(opl && !(fm_aui.fm && fm_aui.fm_port == 0x388))
+    {
+        QEMM_IODT* fm = fm_aui.fm ? MAIN_HW_OPL3IODT : MAIN_OPL3IODT;
+        if(rm && !QEMM_Install_IOPortTrap(fm, 4, &OPL3IOPT))
+            return FALSE;
+    }
+
+    if(rm && !QEMM_Install_IOPortTrap(sb+first, countof(sb)-first, &MAIN_SB_IOPT))
+        return FALSE;
+    if(!pm)
+        return TRUE;
+    if(opl)
+        return HDPMIPT_Install_IOPortTrap(base, base+0x0F, sb, countof(sb), &MAIN_SB_IOPT_PM);
+
+    // HDPMI traps entire ranges. Leave base+0..3 and base+8..9 free.
+    return HDPMIPT_Install_IOPortTrap(base+4, base+6, sb+first, 3, &MAIN_SB_IOPT_PM) &&
+           HDPMIPT_Install_IOPortTrap(base+0x0A, base+0x0F, sb+first+3, countof(sb)-first-3, &MAIN_SB_DSP_IOPT_PM);
+}
+
+static int MAIN_Install(BOOL enableRM, BOOL enablePM)
+{
+    // As in 1.0, register enabled OPL before the DMA and PIC ranges.
+    if(!MAIN_SetPMOPL(enablePM && MAIN_Options[OPT_OPL].value))
+    {
+        MAIN_CPrintf(RED, "Error: Failed installing OPL port trap for HDPMI.\n");
+        return 1;
+    }
+
     BOOL QEMMInstalledVDMA = !enableRM || QEMM_Install_IOPortTrap(MAIN_VDMA_IODT, countof(MAIN_VDMA_IODT), &MAIN_VDMA_IOPT);
     #if MAIN_TRAP_RMPIC_ONDEMAND//will crash with VIRQ installed, do it temporarily. TODO: figure out why
     BOOL QEMMInstalledVIRQ = TRUE;
     #else
     BOOL QEMMInstalledVIRQ = !enableRM || QEMM_Install_IOPortTrap(MAIN_VIRQ_IODT, countof(MAIN_VIRQ_IODT), &MAIN_VIRQ_IOPT);
     #endif
-    BOOL QEMMInstalledSB = !enableRM || QEMM_Install_IOPortTrap(SB_Iodt, SB_IodtCount, &MAIN_SB_IOPT);
 
     BOOL HDPMIInstalledVDMA1 = !enablePM || HDPMIPT_Install_IOPortTrap(0x0, 0xF, MAIN_VDMA_IODT, 16, &MAIN_VDMA_IOPT_PM1);
     BOOL HDPMIInstalledVDMA2 = !enablePM || HDPMIPT_Install_IOPortTrap(0x81, 0x83, MAIN_VDMA_IODT+16, 3, &MAIN_VDMA_IOPT_PM2);
@@ -1356,7 +1422,6 @@ static int MAIN_Install(BOOL enableRM, BOOL enablePM, QEMM_IODT* SB_Iodt, int SB
     BOOL HDPMIInstalledVIRQ1 = !enablePM || HDPMIPT_Install_IOPortTrap(0x20, 0x21, MAIN_VIRQ_IODT, 2, &MAIN_VIRQ_IOPT_PM1);
     BOOL HDPMIInstalledVIRQ2 = !enablePM || HDPMIPT_Install_IOPortTrap(0xA0, 0xA1, MAIN_VIRQ_IODT+2, 2, &MAIN_VIRQ_IOPT_PM2);
     #endif
-    BOOL HDPMIInstalledSB = !enablePM || HDPMIPT_Install_IOPortTrap(MAIN_Options[OPT_ADDR].value, MAIN_Options[OPT_ADDR].value+0x0F, SB_Iodt, SB_IodtCount, &MAIN_SB_IOPT_PM);
 
 #if SBEMU_PCSPEAKER
     //* --- PC Speaker init (andersrodrig) ---
@@ -1372,14 +1437,14 @@ static int MAIN_Install(BOOL enableRM, BOOL enablePM, QEMM_IODT* SB_Iodt, int SB
     }
 #endif // SBEMU_PCSPEAKER
 
-    if(!QEMMInstalledVDMA || !QEMMInstalledVIRQ || !QEMMInstalledSB)
+    if(!QEMMInstalledVDMA || !QEMMInstalledVIRQ)
     {
         MAIN_CPrintf(RED, "Error: Failed installing IO port trap for QEMM.\n");
         return 1;
     }
     if(!HDPMIInstalledVDMA1 || !HDPMIInstalledVDMA2 || !HDPMIInstalledVDMA3
     || !HDPMIInstalledVHDMA1 || !HDPMIInstalledVHDMA2 || !HDPMIInstalledVHDMA3
-    || !HDPMIInstalledVIRQ1 || !HDPMIInstalledVIRQ2 || !HDPMIInstalledSB)
+    || !HDPMIInstalledVIRQ1 || !HDPMIInstalledVIRQ2)
     {
         MAIN_CPrintf(RED, "Error: Failed installing IO port trap for HDPMI.\n");
         return 1;
@@ -1428,8 +1493,12 @@ static int MAIN_Install(BOOL enableRM, BOOL enablePM, QEMM_IODT* SB_Iodt, int SB
     AU_setmixer_one(&aui, AU_MIXCHAN_MASTER, MIXER_SETMODE_ABSOLUTE, MAIN_Options[OPT_VOL].value);
     MAIN_LPF_Build(aui.freq_card);
     MAIN_Resample_Build();
-    if(MAIN_Options[OPT_OPL].value)
-        MAIN_InitOPL(aui.freq_card); //aui.freq_card available after AU_setrate
+    // Prepare the chip in the foreground even when FM starts disabled.
+    if(!MAIN_InitOPL(aui.freq_card) || !MAIN_SetSoundPorts(MAIN_Options))
+    {
+        MAIN_CPrintf(RED, "Error: Failed initializing OPL or installing sound port traps.\n");
+        return 1;
+    }
 
     // Physical interrupts can arrive in either CPU mode, independently of the port traps.
     MAIN_PMISRInstalled = DPMI_InstallISR(PIC_IRQ2VEC(aui.card_irq), MAIN_InterruptPM, &MAIN_IntHandlePM, MAIN_ISR_CHAINED) == 0;
@@ -1843,21 +1912,8 @@ int main(int argc, char* argv[])
 
     if(MAIN_Options[OPT_OPL].value)
     {
-        if (!(fm_aui.fm && fm_aui.fm_port == 0x388)) {
-            QEMM_IODT *iodt = fm_aui.fm ? MAIN_HW_OPL3IODT : MAIN_OPL3IODT;
-            if(enableRM && !(OPLRMInstalled=QEMM_Install_IOPortTrap(iodt, 4, &OPL3IOPT)))
-            {
-                MAIN_CPrintf(RED, "Error: Failed installing IO port trap for QEMM.\n");
-                return 1;
-            }
-            if(enablePM && !(OPLPMInstalled=HDPMIPT_Install_IOPortTrap(0x388, 0x38B, iodt, 4, &OPL3IOPT_PM)))
-            {
-                MAIN_CPrintf(RED, "Error: Failed installing IO port trap for HDPMI.\n");
-                return 1;
-            }
-        } else {
+        if(fm_aui.fm && fm_aui.fm_port == 0x388)
             printf("Not installing IO port trap. Using hardware OPL3 at port 388.\n");
-        }
 
         const char *emutype = fm_aui.fm ? "hardware" : "emulation";
         char hwdesc[64];
@@ -1936,11 +1992,6 @@ int main(int argc, char* argv[])
         &MAIN_SbemuExtFun);
     VDMA_Virtualize(MAIN_Options[OPT_DMA].value, TRUE);
     VDMA_Virtualize(MAIN_Options[OPT_HDMA].value, TRUE);
-    for(int i = 0; i < countof(MAIN_SB_IODT); ++i)
-        MAIN_SB_IODT[i].port += MAIN_Options[OPT_ADDR].value;
-    QEMM_IODT* SB_Iodt = MAIN_Options[OPT_OPL].value ? MAIN_SB_IODT : MAIN_SB_IODT+4;
-    int SB_IodtCount = MAIN_Options[OPT_OPL].value ? countof(MAIN_SB_IODT) : countof(MAIN_SB_IODT)-4;
-
     {
       char hwdesc[64];
       hwdesc[0] = '\0';
@@ -1955,7 +2006,7 @@ int main(int argc, char* argv[])
     }
     MAIN_Print_Enabled_Newline(true);
 
-    return MAIN_Install(enableRM, enablePM, SB_Iodt, SB_IodtCount);
+    return MAIN_Install(enableRM, enablePM);
 }
 
 //with the modified fork of HDPMI, HDPMI will route PM interrupts to IVT.
@@ -2706,6 +2757,28 @@ static void MAIN_TSR_Interrupt()
             }
 #endif
 
+            _opt[OPT_PM].value = _opt[OPT_PM].value && MAIN_HDPMI_Present;
+            _opt[OPT_RM].value = _opt[OPT_RM].value && MAIN_QEMM_Present;
+            if(!_opt[OPT_PM].value && !_opt[OPT_RM].value)
+            {
+                MAIN_TSRREG.w.flags |= CPU_CFLAG;
+                return;
+            }
+            if(MAIN_SoundPortsDirty || _opt[OPT_OPL].value != MAIN_Options[OPT_OPL].value ||
+               _opt[OPT_ADDR].value != MAIN_Options[OPT_ADDR].value ||
+               _opt[OPT_RM].value != MAIN_Options[OPT_RM].value ||
+               _opt[OPT_PM].value != MAIN_Options[OPT_PM].value)
+            {
+                // Do not publish a failed change. Restore the previous port set.
+                if(!MAIN_SetSoundPorts(_opt))
+                {
+                    MAIN_SoundPortsDirty = !MAIN_SetSoundPorts(MAIN_Options);
+                    MAIN_TSRREG.w.flags |= CPU_CFLAG;
+                    return;
+                }
+                MAIN_SoundPortsDirty = FALSE;
+            }
+
             for(int i = 0; i < countof(MAIN_Options); ++i)
             {
                 if(!(MAIN_Options[i].setcmd&MAIN_SETCMD_STR))
@@ -2751,7 +2824,8 @@ static void MAIN_TSR_Interrupt()
                 MAIN_Options[OPT_MPUCOMPORT].value = oldval; //TODO: don't know why keep the old val.
             }
 
-            if(OPT_CHANGED(OPT_OUTPUT) || OPT_CHANGED(OPT_RATE) || MAIN_Options[OPT_RESET].value)
+            const BOOL restartAudio = OPT_CHANGED(OPT_OUTPUT) || OPT_CHANGED(OPT_RATE) || MAIN_Options[OPT_RESET].value;
+            if(restartAudio)
             {
                 if(OPT_CHANGED(OPT_OUTPUT) || MAIN_Options[OPT_RESET].value)
                 {
@@ -2778,9 +2852,17 @@ static void MAIN_TSR_Interrupt()
 #if SBEMU_VMPU
                 VMPU_SetOutputRate(aui.freq_card);
 #endif
-                if(OPT_CHANGED(OPT_RATE))
-                    MAIN_InitOPL(aui.freq_card);
-                AU_prestart(&aui); //setsamplerate/reset will do stop
+            }
+            // A combined rate/quality/disable request needs only one reset.
+            if(restartAudio || OPT_CHANGED(OPT_OPLQ) ||
+               (OPT_CHANGED(OPT_OPL) && !MAIN_Options[OPT_OPL].value))
+            {
+                if(!MAIN_InitOPL(aui.freq_card))
+                    MAIN_TSRREG.w.flags |= CPU_CFLAG;
+            }
+            if(restartAudio)
+            {
+                AU_prestart(&aui);
                 AU_start(&aui);
             }
             if(OPT_CHANGED(OPT_VIRQ))
@@ -2830,7 +2912,7 @@ static void MAIN_TSR_Interrupt()
             {
                 //Geode: both conditions lacked their '!': any change on the fly re-installed every trap and
                 //re-created the synthesizer with the whole soundfont inside this call
-                if(!OPT_CHANGED(OPT_OPL) && !OPT_CHANGED(OPT_ADDR) && !OPT_CHANGED(OPT_PM) && !OPT_CHANGED(OPT_RM) && !OPT_CHANGED(OPT_FIX_TC) &&
+                if(!OPT_CHANGED(OPT_PM) && !OPT_CHANGED(OPT_RM) && !OPT_CHANGED(OPT_FIX_TC) &&
                 !OPT_CHANGED(OPT_MPUADDR) && !OPT_CHANGED(OPT_MPUCOMPORT)
     #if SBEMU_VMPU
                     && !OPT_CHANGED(OPT_VMPU_VOICES) && (!VMPU_ENABLED || !OPT_CHANGED(OPT_VMPU_SF))
@@ -2840,23 +2922,20 @@ static void MAIN_TSR_Interrupt()
                     break;
                 }
 
-                //re-install all
-                if(MAIN_Options[OPT_RM].value)
+                // Sound ports were handled separately before publishing the options.
+                if(old_opt[OPT_RM].value)
                 {
                     _LOG("uninstall qemm\n");
-                    if(MAIN_Options[OPT_OPL].value && OPLRMInstalled) QEMM_Uninstall_IOPortTrap(&OPL3IOPT);
-                    if(MAIN_Options[OPT_MPUADDR].value && MAIN_Options[OPT_MPUCOMPORT].value) QEMM_Uninstall_IOPortTrap(&MPUIOPT);
+                    QEMM_Uninstall_IOPortTrap(&MPUIOPT);
                     QEMM_Uninstall_IOPortTrap(&MAIN_VDMA_IOPT);
                     #if !MAIN_TRAP_RMPIC_ONDEMAND
                     QEMM_Uninstall_IOPortTrap(&MAIN_VIRQ_IOPT);
                     #endif
-                    QEMM_Uninstall_IOPortTrap(&MAIN_SB_IOPT);
                 }
-                if(MAIN_Options[OPT_PM].value)
+                if(old_opt[OPT_PM].value)
                 {
                     _LOG("uninstall hdpmi\n");
-                    if(MAIN_Options[OPT_OPL].value && OPLPMInstalled) HDPMIPT_Uninstall_IOPortTrap(&OPL3IOPT_PM);
-                    if(MAIN_Options[OPT_MPUADDR].value && MAIN_Options[OPT_MPUCOMPORT].value) HDPMIPT_Uninstall_IOPortTrap(&MPUIOPT_PM);
+                    HDPMIPT_Uninstall_IOPortTrap(&MPUIOPT_PM);
                     HDPMIPT_Uninstall_IOPortTrap(&MAIN_VDMA_IOPT_PM1);
                     HDPMIPT_Uninstall_IOPortTrap(&MAIN_VDMA_IOPT_PM2);
                     HDPMIPT_Uninstall_IOPortTrap(&MAIN_VDMA_IOPT_PM3);
@@ -2867,17 +2946,6 @@ static void MAIN_TSR_Interrupt()
                     HDPMIPT_Uninstall_IOPortTrap(&MAIN_VIRQ_IOPT_PM1);
                     HDPMIPT_Uninstall_IOPortTrap(&MAIN_VIRQ_IOPT_PM2);
                     #endif
-                    HDPMIPT_Uninstall_IOPortTrap(&MAIN_SB_IOPT_PM);
-                }
-                MAIN_Options[OPT_PM].value = MAIN_Options[OPT_PM].value && MAIN_HDPMI_Present;
-                MAIN_Options[OPT_RM].value = MAIN_Options[OPT_RM].value && MAIN_QEMM_Present;
-
-                if(MAIN_Options[OPT_OPL].value && !(fm_aui.fm && fm_aui.fm_port == 0x388))
-                {
-                    _LOG("install opl\n");
-                    QEMM_IODT *iodt = fm_aui.fm ? MAIN_HW_OPL3IODT : MAIN_OPL3IODT;
-                    if(MAIN_Options[OPT_RM].value) QEMM_Install_IOPortTrap(iodt, 4, &OPL3IOPT);
-                    if(MAIN_Options[OPT_PM].value) HDPMIPT_Install_IOPortTrap(0x388, 0x38B, iodt, 4, &OPL3IOPT_PM);
                 }
 
                 if(MAIN_Options[OPT_MPUADDR].value && (MAIN_Options[OPT_MPUCOMPORT].value || VMPU_ENABLED) )
@@ -2915,19 +2983,11 @@ static void MAIN_TSR_Interrupt()
                     if(MAIN_Options[OPT_PM].value) HDPMIPT_Install_IOPortTrap(MAIN_Options[OPT_MPUADDR].value, MAIN_Options[OPT_MPUADDR].value+1, MAIN_MPUIODT, 2, &MPUIOPT_PM);
                 }
 
-                QEMM_IODT* SB_Iodt = MAIN_Options[OPT_OPL].value ? MAIN_SB_IODT : MAIN_SB_IODT+4;
-                int SB_IodtCount = MAIN_Options[OPT_OPL].value ? countof(MAIN_SB_IODT) : countof(MAIN_SB_IODT)-4;
-                if(OPT_CHANGED(OPT_ADDR))
-                {
-                    for(int i = 0; i < countof(MAIN_SB_IODT); ++i)
-                        MAIN_SB_IODT[i].port = MAIN_SB_IODT[i].port - old_opt[OPT_ADDR].value + MAIN_Options[OPT_ADDR].value;
-                }
-
                 if(MAIN_Options[OPT_RM].value)
                 {
                     _LOG("install qemm\n");
                     QEMM_Install_IOPortTrap(MAIN_VDMA_IODT, countof(MAIN_VDMA_IODT), &MAIN_VDMA_IOPT);
-                    QEMM_Install_IOPortTrap(SB_Iodt, SB_IodtCount, &MAIN_SB_IOPT);
+
                     #if !MAIN_TRAP_RMPIC_ONDEMAND
                     QEMM_Install_IOPortTrap(MAIN_VIRQ_IODT, countof(MAIN_VIRQ_IODT), &MAIN_VIRQ_IOPT);
                     #endif
@@ -2946,7 +3006,6 @@ static void MAIN_TSR_Interrupt()
                     HDPMIPT_Install_IOPortTrap(0x20, 0x21, MAIN_VIRQ_IODT, 2, &MAIN_VIRQ_IOPT_PM1);
                     HDPMIPT_Install_IOPortTrap(0xA0, 0xA1, MAIN_VIRQ_IODT+2, 2, &MAIN_VIRQ_IOPT_PM2);
                     #endif
-                    HDPMIPT_Install_IOPortTrap(MAIN_Options[OPT_ADDR].value, MAIN_Options[OPT_ADDR].value+0x0F, SB_Iodt, SB_IodtCount, &MAIN_SB_IOPT_PM);
                 }
 
                 if(MAIN_Options[OPT_RM].value)

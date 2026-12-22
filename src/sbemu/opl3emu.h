@@ -7,7 +7,7 @@ extern "C"
 {
 #endif
 
-void OPL3EMU_Init(int samplerate, int halfrate, int cpu_mhz); //halfrate: render at samplerate/2 and interpolate
+int OPL3EMU_Init(int samplerate, int halfrate, int cpu_mhz); //halfrate: render at samplerate/2 and interpolate
 int OPL3EMU_IsActive();
 //get mode set by client. 0: OPL2, other:OPL3
 int OPL3EMU_GetMode();

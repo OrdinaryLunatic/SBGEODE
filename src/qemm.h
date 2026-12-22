@@ -47,6 +47,7 @@ BOOL QEMM_Install_IOPortTrap(QEMM_IODT* inputp iodt, uint16_t count, QEMM_IOPT* 
 BOOL QEMM_Uninstall_IOPortTrap(QEMM_IOPT* inputp iopt);
 // Free the cached wrapper and callback after the last trap is detached.
 void QEMM_ReleaseIOPortTrap(void);
+void QEMM_ResetOPL(void);
 
 void QEMM_UntrappedIO_Write(uint16_t port, uint8_t value);
 uint8_t QEMM_UntrappedIO_Read(uint16_t port);

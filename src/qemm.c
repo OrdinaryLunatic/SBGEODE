@@ -57,6 +57,13 @@ void QEMM_ReleaseIOPortTrap(void)
     QEMM_DOSMEM = 0;
 }
 
+// The 16-bit fast path keeps its own index and timer control bytes.
+void QEMM_ResetOPL(void)
+{
+    if(QEMM_DOSMEM)
+        DPMI_StoreW(DPMI_SEGOFF2L(QEMM_DOSMEM, 4), 0);
+}
+
 static void __NAKED QEMM_RM_Wrapper()
 {//al=data,cl=out,dx=port
     _ASM_BEGIN16
@@ -230,6 +237,7 @@ static void QEMM_ClearNewPorts(const QEMM_IODT* ports, int count)
 
 BOOL QEMM_Install_IOPortTrap(QEMM_IODT* inputp iodt, uint16_t count, QEMM_IOPT* outputp iopt)
 {
+    if(iopt->memory) return FALSE;
     QEMM_IODT* mem = malloc(sizeof(*mem)*count);
     QEMM_IODT_LINK* newlink = malloc(sizeof(*newlink));
     if(!mem || !newlink)
@@ -262,6 +270,7 @@ BOOL QEMM_Install_IOPortTrap(QEMM_IODT* inputp iodt, uint16_t count, QEMM_IOPT* 
                 free(buf);
                 goto fail;
             }
+            QEMM_ResetOPL();
             DPMI_LMemcpy(DPMI_SEGOFF2L(QEMM_DOSMEM, 0), DPMI_PTR2L(&QEMM_Callback.address), 4);
             memcpy_c2d(buf, &QEMM_RM_Wrapper, codesize); //copy to ds seg in case cs&ds are not same
             DPMI_LMemcpy(DPMI_SEGOFF2L(QEMM_DOSMEM, 4+2), DPMI_PTR2L(buf), codesize);
@@ -315,8 +324,21 @@ BOOL QEMM_Uninstall_IOPortTrap(QEMM_IOPT* inputp iopt)
 {
     if(!iopt->memory)
         return TRUE;
-    CLIS();
     QEMM_IODT_LINK* link = (QEMM_IODT_LINK*)iopt->memory;
+    // Keep the old dispatch table if QPI refuses to release a port.
+    for(int i = 0; i < link->count; ++i)
+    {
+        if(link->iodt[i].port & 0xFFFF0000UL)
+            continue;
+        if(!QEMM_PortCall(0x1A0A, (uint16_t)link->iodt[i].port, NULL))
+        {
+            for(int j = 0; j < i; ++j)
+                if(!(link->iodt[j].port & 0xFFFF0000UL))
+                    QEMM_PortCall(0x1A09, (uint16_t)link->iodt[j].port, NULL);
+            return FALSE;
+        }
+    }
+    CLIS();
     iopt->memory = 0;
     link->prev->next = link->next;
     if(link->next) link->next->prev = link->prev;
@@ -324,7 +346,6 @@ BOOL QEMM_Uninstall_IOPortTrap(QEMM_IOPT* inputp iopt)
         QEMM_IODT_Link = link->prev;
     STIL();
 
-    QEMM_ClearNewPorts(link->iodt, link->count);
     free(link->iodt);
     free(link);
     return QEMM_IODT_header.next || QEMM_DetachWrapper();

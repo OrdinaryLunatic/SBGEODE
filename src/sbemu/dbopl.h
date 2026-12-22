@@ -249,6 +249,7 @@ struct Chip {
 	void UpdateSynths();
 	int Generate(int16_t* buffer, uint32_t samples);
 	void Setup( uint32_t rate );
+	void Reset();
 
 	Chip( bool opl3Mode );
 };

@@ -6,9 +6,10 @@ counts and synth continuity, not the frequency response of the resampler.
 """
 import argparse
 import hashlib
-import re
 import struct
 from pathlib import Path
+
+from djgpp_symbols import symbols as load_symbols
 
 from unicorn import Uc, UC_ARCH_X86, UC_MODE_32, UC_HOOK_INTR, UC_HOOK_CODE
 from unicorn.x86_const import (UC_X86_REG_EAX, UC_X86_REG_EBX, UC_X86_REG_ESP,
@@ -216,11 +217,7 @@ def main():
     print('SHA256', digest)
     if args.expect_v1_fault:
         assert digest == RELEASE
-    symbols = {}
-    for line in (args.build/'link.map').read_text().splitlines():
-        m = re.fullmatch(r'\s+0x([0-9a-f]+)\s+([\w.]+)\s*', line)
-        if m:
-            symbols[m[2].split('.lto_priv.')[0]] = int(m[1], 16)
+    symbols = load_symbols(args.build)
     total = errors = 0
     for card, command, n, hz, filt, periods in cases():
         for midi in (False, True):

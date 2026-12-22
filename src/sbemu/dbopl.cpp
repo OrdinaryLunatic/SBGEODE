@@ -1264,14 +1264,9 @@ void Chip::Setup( uint32_t rate ) {
 
 	//Noise counter is run at the same precision as general waves
 	noiseAdd = (uint32_t)( 0.5 + scale * ( 1 << LFO_SH ) );
-	noiseCounter = 0;
-	noiseValue = 1;	//Make sure it triggers the noise xor the first time
 	//The low frequency oscillation counter
 	//Every time his overflows vibrato and tremoloindex are increased
 	lfoAdd = (uint32_t)( 0.5 + scale * ( 1 << LFO_SH ) );
-	lfoCounter = 0;
-	vibratoIndex = 0;
-	tremoloIndex = 0;
 
 	//With higher octave this gets shifted up
 	//-1 since the freqCreateTable = *2
@@ -1345,6 +1340,23 @@ void Chip::Setup( uint32_t rate ) {
 		//This should provide instant volume maximizing
 		attackRates[i] = 8u << RATE_SH;
 	}
+	Reset();
+}
+
+// Reset the voices without recalculating the sample-rate tables in a TSR call.
+void Chip::Reset() {
+	for ( auto& channel : chan )
+		channel = Channel();
+	noiseCounter = lfoCounter = 0;
+	noiseValue = 1;
+	vibratoIndex = tremoloIndex = 0;
+	vibratoSign = vibratoShift = tremoloValue = 0;
+	vibratoStrength = tremoloStrength = waveFormMask = 0;
+	reg08 = reg04 = regBD = reg104 = 0;
+	opl3Active = 0;
+#ifdef SBEMU
+	oplActive = 0;
+#endif
 	//Setup the channels with the correct four op flags
 	//Channels are accessed through a table so they appear linear here
 	chan[ 0].fourMask = 0x00 | ( 1 << 0 );

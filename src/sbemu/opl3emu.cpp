@@ -1,5 +1,6 @@
 #include "opl3emu.h"
 #include "dbopl.h"
+#include <new>
 
 #define OPL3EMU_PRIMARY 0
 #define OPL3EMU_SECONDARY 1
@@ -45,13 +46,14 @@ static void OPL3EMU_TimerUpdate(void)
     {
         if(!(OPL3EMU_TimerRunning & (1 << i)))
             continue;
-        if(now < OPL3EMU_TimerDeadline[i])
+        const uint32_t period = OPL3EMU_TimerPeriod[i];
+        if(!period || now < OPL3EMU_TimerDeadline[i])
             continue;
         const uint64_t elapsed = now - OPL3EMU_TimerDeadline[i];
         const uint8_t flag = i ? OPL3EMU_TIMER2_FLAG : OPL3EMU_TIMER1_FLAG;
         if(!(OPL3EMU_TimerMask & flag))
             OPL3EMU_TimerStatus |= flag;
-        OPL3EMU_TimerDeadline[i] = now + OPL3EMU_TimerPeriod[i] - elapsed % OPL3EMU_TimerPeriod[i];
+        OPL3EMU_TimerDeadline[i] = now + period - elapsed % period;
     }
     OPL3EMU_TimerSyncIRQ();
 }
@@ -77,11 +79,28 @@ static int OPL3EMU_HasCarry;
 static int16_t OPL3EMU_Prev[2], OPL3EMU_Carry[2];
 static int16_t OPL3EMU_Tmp[OPL3EMU_HALF_CHUNK*2];
 
-void OPL3EMU_Init(int samplerate, int halfrate, int cpu_mhz)
+int OPL3EMU_Init(int samplerate, int halfrate, int cpu_mhz)
 {
-    if(OPL3EMU_Chip)
-        delete OPL3EMU_Chip;
+    static int chipRate;
+    const int rate = halfrate ? samplerate/2 : samplerate;
+    if(rate <= 0)
+        return 0;
+    if(!OPL3EMU_Chip)
+    {
+        OPL3EMU_Chip = new (std::nothrow) DBOPL::Chip(true);
+        if(!OPL3EMU_Chip)
+            return 0;
+    }
+    if(rate != chipRate)
+    {
+        OPL3EMU_Chip->Setup(rate);
+        chipRate = rate;
+    }
+    else
+        OPL3EMU_Chip->Reset();
+
     OPL3EMU_Half = halfrate ? 1 : 0;
+    OPL3EMU_ADLG_CtrlEnable = 0;
     OPL3EMU_Chans = 0;
     OPL3EMU_HasCarry = 0;
     OPL3EMU_TimerMHz = cpu_mhz > 0 ? cpu_mhz : 1;
@@ -90,26 +109,31 @@ void OPL3EMU_Init(int samplerate, int halfrate, int cpu_mhz)
     OPL3EMU_TimerStatus = 0;
     for(int i = 0; i < 2; ++i)
     {
+        OPL3EMU_IndexReg[i] = 0;
+        OPL3EMU_ADLG_Volume[i] = 0x08;
+        OPL3EMU_Prev[i] = OPL3EMU_Carry[i] = 0;
         OPL3EMU_TimerValue[i] = 0;
         OPL3EMU_TimerPeriod[i] = OPL3EMU_TimerCycles(i);
         OPL3EMU_TimerDeadline[i] = 0;
     }
-    OPL3EMU_Chip = new DBOPL::Chip(true);
-    OPL3EMU_Chip->Setup(OPL3EMU_Half ? samplerate/2 : samplerate);
+    return 1;
 }
 
 int OPL3EMU_IsActive()
 {
+    if(!OPL3EMU_Chip) return 0;
     return (OPL3EMU_Chip->oplActive&(OPL3EMU_Chip->opl3Active?0xFFFFFFFF:0x8000FFFF));
 }
 
 int OPL3EMU_GetMode()
 {
+    if(!OPL3EMU_Chip) return 0;
     return OPL3EMU_Chip->opl3Active;
 }
 
 int OPL3EMU_GenSamples(int16_t* pcm16, int count)
 {
+    if(!OPL3EMU_Chip) return 0;
     if(!OPL3EMU_Half)
         return OPL3EMU_Chip->Generate(pcm16, count);
     const int ch = OPL3EMU_Chip->opl3Active ? 2 : 1; //mono in OPL2 mode, as Generate() delivers it
@@ -164,18 +188,21 @@ int OPL3EMU_GenSamples(int16_t* pcm16, int count)
 
 uint32_t OPL3EMU_PrimaryRead(uint32_t val)
 {
+    if(!OPL3EMU_Chip) return val;
     OPL3EMU_TimerUpdate();
     return (val & ~0xFF) | OPL3EMU_TimerStatus;
 }
 
 uint32_t OPL3EMU_PrimaryWriteIndex(uint32_t val)
 {
+    if(!OPL3EMU_Chip) return val;
     OPL3EMU_IndexReg[OPL3EMU_PRIMARY] = OPL3EMU_Chip->WriteAddr(0x388, val);
     return val;
 }
 
 uint32_t OPL3EMU_PrimaryWriteData(uint32_t val)
 {
+    if(!OPL3EMU_Chip) return val;
     const uint32_t reg = OPL3EMU_IndexReg[OPL3EMU_PRIMARY];
     if(reg == 2 || reg == 3)
     {
@@ -213,6 +240,7 @@ uint32_t OPL3EMU_PrimaryWriteData(uint32_t val)
 
 uint32_t OPL3EMU_SecondaryRead(uint32_t val)
 {
+    if(!OPL3EMU_Chip) return val;
     if(OPL3EMU_IndexReg[OPL3EMU_SECONDARY] == 0x100+OPL3EMU_ADLG_VOLL_REG_INDEX || OPL3EMU_IndexReg[OPL3EMU_SECONDARY] == 0x100+OPL3EMU_ADLG_VOLR_REG_INDEX)
             return OPL3EMU_ADLG_Volume[OPL3EMU_IndexReg[OPL3EMU_SECONDARY]-0x100-OPL3EMU_ADLG_VOLL_REG_INDEX];
     return OPL3EMU_PrimaryRead(val);
@@ -220,6 +248,7 @@ uint32_t OPL3EMU_SecondaryRead(uint32_t val)
 
 uint32_t OPL3EMU_SecondaryWriteIndex(uint32_t val)
 {
+    if(!OPL3EMU_Chip) return val;
     if(val == 0xFF)
         OPL3EMU_ADLG_CtrlEnable = 1;
     else if(val == 0xFE)
@@ -231,6 +260,7 @@ uint32_t OPL3EMU_SecondaryWriteIndex(uint32_t val)
 
 uint32_t OPL3EMU_SecondaryWriteData(uint32_t val)
 {
+    if(!OPL3EMU_Chip) return val;
     if(/*OPL3EMU_ADLG_CtrlEnable && */(OPL3EMU_IndexReg[OPL3EMU_SECONDARY] == 0x100+OPL3EMU_ADLG_VOLL_REG_INDEX || OPL3EMU_IndexReg[OPL3EMU_SECONDARY] == 0x100+OPL3EMU_ADLG_VOLR_REG_INDEX))
         OPL3EMU_ADLG_Volume[OPL3EMU_IndexReg[OPL3EMU_SECONDARY]-0x100-OPL3EMU_ADLG_VOLL_REG_INDEX] = val;
     OPL3EMU_Chip->WriteReg(OPL3EMU_IndexReg[OPL3EMU_SECONDARY], val);
