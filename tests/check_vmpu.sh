@@ -37,6 +37,8 @@ done
 diff -u <(grep '^Synth PCM SHA256' "$out/baseline/x86.log") \
         <(grep '^Synth PCM SHA256' "$out/fixed/x86.log")
 echo "PASS unchanged synth PCM"
+python3 -B -u "$root/tests/geode_eop.py" "$out/fixed" "$out/baseline" \
+    | tee "$out/fixed/eop.log"
 if [[ ${1:-} == --with-opl ]]; then
     python3 -B -u "$root/tests/opl_runtime.py" "$out/fixed" "$out/baseline" \
         | tee "$out/fixed/opl.log"

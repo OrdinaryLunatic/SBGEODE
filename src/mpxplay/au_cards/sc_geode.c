@@ -34,12 +34,8 @@
 #define GEODE_PRD_JUMP         0x2000
 #define GEODE_PRD_EOP          0x4000
 #define GEODE_PERIODS          4
-/* Each 6 ms period is two PRDs, and only one PRD in the ring carries EOP: the
-   one after the playing one, moved on every interrupt. The bus
-   master pauses when it reaches a second EOP before BM0_STATUS was read
-   (data book 5.3.7.2); with a single armed EOP a CPU stall (VSA/SMI: video
-   mode switches, VGA emulation) no longer stops the output - the rendered
-   audio in the ring keeps playing. The interrupt still comes every period. */
+/* Each 6 ms period is two PRDs. Leave one EOP in the 24 ms ring: BM0 pauses
+   on a second EOP before BM0_STATUS is read (data book 5.3.7.2). */
 #define GEODE_SUBS             2
 #define GEODE_PRDS             (GEODE_PERIODS*GEODE_SUBS)
 #define GEODE_CODEC_RETRIES    1000
@@ -431,6 +427,63 @@ invalid:
  return aui->card_dma_lastgoodpos;
 }
 
+static void GEODE_rearm_eop(geode_card_s *card)
+{
+ volatile geode_prd_s *prd=card->prd;
+ const unsigned long port=card->iobase+GEODE_BM0_POINTER;
+ const unsigned int sub=card->period_bytes/GEODE_SUBS;
+ const uint32_t base=card->pcm_physical,size=sub*GEODE_PRDS;
+ uint32_t pointer=inl(port);
+ unsigned int cur,armed,i;
+
+ if(!sub)
+  return;
+ /* The JMP can briefly expose one-past PCM or the table address. */
+ if(pointer==base+size)
+  pointer=inl(port);
+ if(pointer<base && pointer==prd[GEODE_PRDS].address)
+  pointer=inl(port);
+ if(pointer<base || pointer-base>=size)
+  return; /* leave the existing interrupt source intact */
+
+ cur=(pointer-base)/sub;
+ if(cur!=(card->eop_index+1)%GEODE_PRDS)
+  card->eop_skipped++;
+
+ /* A late IRQ can find the marked PRD already playing. BM0 may have
+    latched its EOP. Moving it now would arm two consecutive completions
+    and can sustain a chain of 3 ms interrupts. */
+ armed=cur;
+ if(prd[cur].flags&GEODE_PRD_EOP)
+  goto retire;
+ armed=(cur+1)%GEODE_PRDS;
+ if(prd[armed].flags&GEODE_PRD_EOP)
+  goto retire;
+
+ prd[armed].flags=GEODE_PRD_EOP;
+ /* If BM0 fetched our new target before the store, its EOP might
+    be missing this lap. Secure a future IRQ before retiring it. */
+ pointer=inl(port);
+ if(pointer==base+size || (pointer<base && pointer==prd[GEODE_PRDS].address))
+  pointer=base;
+ if(pointer>=base && pointer-base<size){
+  unsigned int now=(pointer-base)/sub;
+  if(now!=cur){
+   if(now!=armed && (prd[now].flags&GEODE_PRD_EOP))
+    armed=now;
+   else{
+    armed=(now+1)%GEODE_PRDS;
+    prd[armed].flags=GEODE_PRD_EOP;
+   }
+  }
+ }
+retire:
+ for(i=0;i<GEODE_PRDS;i++)
+  if(i!=armed)
+   prd[i].flags=0;
+ card->eop_index=armed;
+}
+
 static int GEODE_irq(struct mpxplay_audioout_info_s *aui)
 {
  geode_card_s *card=aui->card_private_data;
@@ -464,28 +517,7 @@ static int GEODE_irq(struct mpxplay_audioout_info_s *aui)
   card->irq_eop_error++;
  if(!(status&(GEODE_BM_EOP|GEODE_BM_EOP_ERR)))
   card->irq_spurious++;
- { /* move the single EOP to the PRD after the one playing now (one period
-     after the PRD that raised this interrupt) */
-  uint32_t base=card->pcm_physical,pointer=inl(card->iobase+GEODE_BM0_POINTER);
-  unsigned int sub=card->period_bytes/GEODE_SUBS,i,cur,next,extra;
-  volatile geode_prd_s *prd=card->prd; /* the bus master reads these: keep every store */
-  if(sub && pointer>=base && pointer-base<sub*GEODE_PRDS){
-   cur=(pointer-base)/sub;
-   next=(cur+1)%GEODE_PRDS;
-   if(cur!=(card->eop_index+1)%GEODE_PRDS)
-    card->eop_skipped++;
-   prd[next].flags=GEODE_PRD_EOP;
-   /* if the bus master crossed into 'next' meanwhile it may have read that PRD
-      without EOP: arm the one after it too, or no EOP would be left */
-   pointer=inl(card->iobase+GEODE_BM0_POINTER);
-   extra=(pointer>=base && pointer-base<sub*GEODE_PRDS && (pointer-base)/sub!=cur) ? (next+1)%GEODE_PRDS : next;
-   prd[extra].flags=GEODE_PRD_EOP;
-   for(i=0;i<GEODE_PRDS;i++)
-    if(i!=next && i!=extra)
-     prd[i].flags=0;
-   card->eop_index=extra;
-  }
- }
+ GEODE_rearm_eop(card);
  if(aui->card_dmafilled<card->min_dmafilled)
   card->min_dmafilled=aui->card_dmafilled;
  return 1;
