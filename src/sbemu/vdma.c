@@ -28,6 +28,8 @@ static const uint8_t VDMA_PortChannelMap[16] = //0x8x map
 
 void VDMA_Write(uint16_t port, uint8_t byte)
 {
+    // Upper DMA ports are remapped to register indices only for emulation.
+    const uint16_t physical_port = port;
     _LOG("VDMA write: %x, %x\n", port, byte);
     if((port >= VDMA_REG_STATUS_CMD && port <= VDMA_REG_MULTIMASK) || (port >= VDMA_REG_STATUS_CMD16 && port <= VDMA_REG_MULTIMASK16))
     {
@@ -100,7 +102,7 @@ void VDMA_Write(uint16_t port, uint8_t byte)
         }
     }
 
-    UntrappedIO_OUT(port, byte);
+    UntrappedIO_OUT(physical_port, byte);
 }
 
 uint8_t VDMA_Read(uint16_t port)
