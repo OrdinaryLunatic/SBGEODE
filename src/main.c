@@ -44,7 +44,7 @@ PROGNAME = "SBEMU";
 
 
 #ifndef MAIN_SBEMU_VER
-#define MAIN_SBEMU_VER "1.0 beta3"
+#define MAIN_SBEMU_VER "1.0.1"
 #endif
 #ifndef GEODE_AUTHOR
 #define GEODE_AUTHOR "OrdinaryLunatic"

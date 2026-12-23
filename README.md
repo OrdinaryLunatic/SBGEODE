@@ -6,7 +6,13 @@ On the Geode, the playback interrupt can arrive while DOS is busy changing video
 
 We checked the analog output of a **500 MHz Geode LX with a CS5536 and a Realtek ALC203 codec**. Recordings cover FM with digital effects, speech streamed from XMS, General MIDI through SoundFont banks, and tracker playback through the emulated DSP. [Hardware results by sound system](#audio-systems-exercised-on-hardware)
 
-[Download SBGEODE 1.0 for DOS](https://github.com/OrdinaryLunatic/SBGEODE/releases/download/v1.0/SBGEODE-1.0.zip) · [Полная версия на русском](#на-русском)
+[Download SBGEODE 1.0.1 for DOS](https://github.com/OrdinaryLunatic/SBGEODE/releases/download/v1.0.1/SBGEODE-1.0.1.zip) · [ZIP checksum](https://github.com/OrdinaryLunatic/SBGEODE/releases/download/v1.0.1/SHA256SUMS) · [Полная версия на русском](#на-русском)
+
+## Updating from 1.0
+
+Replace `SBGEODE.EXE` and reboot DOS before loading the new version. Keep your existing command line and `BLASTER` settings.
+
+[Version 1.0.1](https://github.com/OrdinaryLunatic/SBGEODE/releases/tag/v1.0.1) fixes a possible division by zero in SoundFont MIDI synthesis, restores FM playback when enabling OPL after startup with `/OPL=0`, and corrects port writes for 16-bit ISA DMA. It also fixes how the CS5536 driver moves the end-of-period marker after a delayed interrupt and reads the playback position when the DMA ring wraps.
 
 ## Requirements and first run
 
@@ -125,9 +131,9 @@ These results were measured with the 599,552-byte `SBGEODE.EXE` shipped in **1.0
 
 ## Package and source
 
-The DOS download includes `SBGEODE.EXE`, a plain-text quick start, the user guide, corresponding source and license notices. The release asset `SHA256SUMS` verifies the ZIP. Inside the ZIP, `SHA256.TXT` verifies the individual files. The SHA-256 of the tested DOS executable is `97df10a4661b36ec2347fcc2c1f4e9d7c592177dde708ff06089febbb1b384f4`.
+The DOS download includes `SBGEODE.EXE`, a plain-text quick start, the user guide, corresponding source and license notices. The release asset `SHA256SUMS` verifies the ZIP. Inside the ZIP, `SHA256.TXT` verifies the individual files. The SHA-256 of `SBGEODE.EXE` in 1.0.1 (601,088 bytes) is `7745a73ff3cadd695831557f71fbb8eb8a030e8c3cc2311f51a164e2e6a01538`.
 
-To build it on Linux, extract `SOURCE.TAR` and enter `src/`, or open `src/` in the release checkout. With the DJGPP GCC 12.2.0 cross-toolchain and NASM 2.16.03 on your path, run `make -j8 VERSION=1.0`. The result is `output/sbemu.exe`, distributed as `SBGEODE.EXE`.
+To build it on Linux, extract `SOURCE.TAR` and enter `src/`, or open `src/` in the release checkout. With the DJGPP GCC 12.2.0 cross-toolchain and NASM 2.16.03 on your path, run `make -j8 VERSION=1.0.1`. The result is `output/sbemu.exe`, distributed as `SBGEODE.EXE`.
 
 ## Contributors
 
@@ -152,7 +158,13 @@ These figures describe the recording archive at the time SBGEODE 1.0 was accepte
 
 Звук проверен на аналоговом выходе **AMD Geode LX 500 МГц с контроллером CS5536 и кодеком Realtek ALC203**. В записях подтверждены FM-музыка с цифровыми эффектами, речь из XMS, General MIDI через банки SoundFont и воспроизведение трекерных модулей через эмулируемый DSP. [Результаты по звуковым системам](#проверка-звуковых-систем-на-реальном-железе)
 
-[Скачать SBGEODE 1.0 для DOS](https://github.com/OrdinaryLunatic/SBGEODE/releases/download/v1.0/SBGEODE-1.0.zip) · [English version](#sbgeode)
+[Скачать SBGEODE 1.0.1 для DOS](https://github.com/OrdinaryLunatic/SBGEODE/releases/download/v1.0.1/SBGEODE-1.0.1.zip) · [Контрольная сумма ZIP](https://github.com/OrdinaryLunatic/SBGEODE/releases/download/v1.0.1/SHA256SUMS) · [English version](#sbgeode)
+
+### Обновление с версии 1.0
+
+Замените `SBGEODE.EXE` и перезагрузите DOS перед запуском новой версии. Команду загрузки драйвера и значения переменной `BLASTER` менять не требуется.
+
+В [версии 1.0.1](https://github.com/OrdinaryLunatic/SBGEODE/releases/tag/v1.0.1) устранено возможное деление на ноль при синтезе MIDI через SoundFont, восстановлена работа FM-синтезатора при включении OPL после загрузки с `/OPL=0` и исправлена запись в порты 16-битного контроллера ISA DMA. В драйвере CS5536 исправлены перенос метки конца периода при задержке обработки прерывания и чтение позиции воспроизведения при переходе к началу кольцевого буфера DMA.
 
 ### Требования и первый запуск
 
@@ -270,9 +282,9 @@ SBGEODE.EXE /T=6
 
 ### Комплект поставки и исходный код
 
-В архиве для DOS находятся `SBGEODE.EXE`, краткая инструкция в обычном текстовом формате, руководство пользователя, соответствующие исходники и тексты лицензий. Файл `SHA256SUMS` на странице релиза позволяет проверить ZIP целиком, а `SHA256.TXT` внутри архива — каждый файл по отдельности. SHA-256 проверенного исполняемого файла DOS — `97df10a4661b36ec2347fcc2c1f4e9d7c592177dde708ff06089febbb1b384f4`.
+В архиве для DOS находятся `SBGEODE.EXE`, краткая инструкция в обычном текстовом формате, руководство пользователя, соответствующие исходники и тексты лицензий. Файл `SHA256SUMS` на странице релиза позволяет проверить ZIP целиком, а `SHA256.TXT` внутри архива — каждый файл по отдельности. SHA-256 файла `SBGEODE.EXE` из версии 1.0.1 (601 088 байт) — `7745a73ff3cadd695831557f71fbb8eb8a030e8c3cc2311f51a164e2e6a01538`.
 
-Для сборки под Linux распакуйте `SOURCE.TAR` и перейдите в `src/` либо откройте `src/` в рабочей копии релиза. Добавьте кросс-компилятор DJGPP GCC 12.2.0 и NASM 2.16.03 в `PATH` и выполните `make -j8 VERSION=1.0`. Результат сборки — `output/sbemu.exe`, в релизе он называется `SBGEODE.EXE`.
+Для сборки под Linux распакуйте `SOURCE.TAR` и перейдите в `src/` либо откройте `src/` в рабочей копии релиза. Добавьте кросс-компилятор DJGPP GCC 12.2.0 и NASM 2.16.03 в `PATH` и выполните `make -j8 VERSION=1.0.1`. Результат сборки — `output/sbemu.exe`, в релизе он называется `SBGEODE.EXE`.
 
 ### Участники проекта
 

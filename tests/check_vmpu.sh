@@ -4,6 +4,8 @@
 # Pass --with-opl to also check the resident OPL controls and compare FM PCM.
 set -euo pipefail
 export LC_ALL=C TZ=UTC
+# Test the makefile's default version, even if the shell exports VERSION.
+unset VERSION
 root=$(cd "$(dirname "$0")/.." && pwd)
 out=$(mktemp -d "${TMPDIR:-/tmp}/sbgeode-check-XXXXXX")
 echo "Builds and logs in $out"
@@ -14,20 +16,18 @@ for version in baseline fixed; do
     args=()
     if [[ $version == baseline ]]; then
         git -C "$root" archive v1.0 src | tar -C "$dir" -xf -
-        banner=1.0
         args=(--expect-v1-fault)
     else
         tar --exclude=src/output -C "$root" -cf - src | tar -C "$dir" -xf -
-        banner=1.0.1-dev
     fi
-    make -C "$dir/src" -j8 VERSION="$banner" \
+    make -C "$dir/src" -j8 \
         'LDFLAGS=-lstdc++ -lm -Wno-attributes -s -Wl,-Map,link.map' \
         > "$dir/make.log" 2>&1 || { tail -30 "$dir/make.log"; exit 1; }
     cp "$dir/src/output/sbemu.exe" "$dir/SBGEODE.EXE"
     cp "$dir/src/link.map" "$dir/link.map"
     # The stripped map can omit even the main ISR after LTO. Force only
     # the link step, keeping SBGEODE.EXE and its map intact for emulation.
-    make -C "$dir/src" -W output/xmslow_blob.o VERSION="$banner" \
+    make -C "$dir/src" -W output/xmslow_blob.o \
         'LDFLAGS=-lstdc++ -lm -Wno-attributes' > "$dir/symbols.log" 2>&1 \
         || { tail -30 "$dir/symbols.log"; exit 1; }
     i586-pc-msdosdjgpp-nm -n "$dir/src/output/sbemu.exe" > "$dir/symbols.txt"

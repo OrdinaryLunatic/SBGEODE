@@ -1,8 +1,13 @@
-SBGEODE 1.0 for DOS
+SBGEODE 1.0.1 for DOS
 AMD Geode LX / CS5536 AC'97
 
 MS-DOS 6.22 is the primary platform. Operation has also been confirmed
 on FreeDOS and MS-DOS 7.1.
+
+UPGRADING FROM 1.0
+
+Replace SBGEODE.EXE and reboot DOS before loading the new version.
+Keep your existing command line and BLASTER settings.
 
 QUICK START
 
