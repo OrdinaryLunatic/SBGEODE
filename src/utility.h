@@ -1,6 +1,15 @@
 #ifndef _UTILITY_H_
 #define _UTILITY_H_
 
+// Foreground only. Reserve the work buffer before asking a TSR to commit.
+struct DOS_Environment {
+    uint32_t psp, address, size;
+    char *data;
+};
+int DOS_OpenEnvironment(struct DOS_Environment *env);
+int DOS_EditEnvironment(struct DOS_Environment *env, const char *name, const char *value,
+                        int rewrite, int publish);
+
 #ifndef _MAX_PATH
 #define _MAX_PATH 260
 #endif

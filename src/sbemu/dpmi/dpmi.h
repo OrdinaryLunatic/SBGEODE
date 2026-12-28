@@ -214,6 +214,8 @@ uint16_t DPMI_CallRealModeIRET(DPMI_REG* reg);
 //return 0 if succeed
 uint16_t DPMI_InstallISR(uint8_t i, void(*ISR)(void), DPMI_ISR_HANDLE* outputp handle, BOOL chained);
 uint16_t DPMI_InstallRealModeISR(uint8_t i, void(*ISR_RM)(void), DPMI_REG* RMReg, DPMI_ISR_HANDLE* outputp handle, BOOL chained);
+// Software ISR returns CPU_CFLAG to publish RMReg.CF, or zero to preserve FLAGS.
+uint16_t DPMI_InstallRealModeStatusISR(uint8_t i, uint32_t(*ISR_RM)(void), DPMI_REG* RMReg, DPMI_ISR_HANDLE* outputp handle);
 
 uint16_t DPMI_UninstallISR(DPMI_ISR_HANDLE* inputp handle);
 uint32_t DPMI_CallOldISR(DPMI_ISR_HANDLE* inputp handle);

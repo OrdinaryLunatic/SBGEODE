@@ -1,0 +1,27 @@
+name: Audio arithmetic
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Check shell and Python syntax
+        run: |
+          for script in tests/*.sh; do bash -n "$script"; done
+          python3 -m compileall -q tests
+      - name: Check DC blocker and OPL percussion with UBSan
+        run: bash tests/arithmetic.sh
+      - name: Check streaming PCM, phase error, filters and saturation
+        run: bash tests/filters.sh
+      - name: Check direct DAC bounds and ordering
+        run: bash tests/direct_dac.sh

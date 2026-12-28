@@ -11,6 +11,9 @@
 
 #if SBEMU_VMPU
 
+struct tsf;
+static int VMPU_ReserveNote(struct tsf *f, int preset, int key, int velocity);
+#define TSF_RESERVE_NOTE VMPU_ReserveNote
 #define TSF_IMPLEMENTATION
 #define TSF_FLOAT_LUT
 #define TSF_INT_MIX /* Geode: voices mix in 32-bit integers (tsf.h) */
@@ -30,7 +33,7 @@ static unsigned char fpu_buffer[512] __attribute__((aligned(16)));
 #define VMPU_ISR_SHARE    10        /* x/16 of the period for the whole VMPU part */
 #define VMPU_MIN_VOICES   4         /* never steal below this */
 #define VMPU_COST_INIT    500       /* cycles per voice and rendered frame */
-#define VMPU_BACKLOG_PANIC 2048     /* queued bytes: lift the message budget */
+#define VMPU_BACKLOG_PANIC 2048     /* queued bytes: allow a small catch-up increment */
 
 static inline uint32_t vmpu_tsc(void)
 {
@@ -91,7 +94,83 @@ static unsigned char midi_mpu_status = 0x80;
 static const unsigned char gm_reset[6] = {0xF0, 0x7E, 0x7F, 0x09, 0x01, 0xF7};
 static const unsigned char gs_reset[11] = {0xF0, 0x41, 0x10, 0x42, 0x12, 0x40, 0x00, 0x7F, 0x00, 0x41, 0xF7};
 
-static char loaded_sf2[512];
+#if SBEMU_VMPU_HALFRATE
+#define VMPU_HALF_CHUNK 256 /* half-rate frames per render call */
+static int16_t vmpu_half[VMPU_HALF_CHUNK*2];
+static int16_t vmpu_prev[2];  /* last half-rate frame of the previous chunk */
+static int16_t vmpu_carry[2]; /* output frame left over by an odd request */
+static int vmpu_has_carry = 0;
+#endif
+
+static uint32_t vmpu_t_rejected, vmpu_t_rejected_layers, vmpu_t_after;
+static tsf *cached_bank; // owned while disabled, never visible to the ISR
+
+// A Note On may need several voices (including both halves of a stereo pair).
+// Admit all its regions or none. Only reclaim whole notes already releasing.
+static int VMPU_ReserveNote(tsf *f, int preset, int key, int velocity)
+{
+    const struct tsf_preset *p = &f->presets[preset];
+    int needed = 0;
+    for(int i = 0; i < p->regionNum; ++i)
+    {
+        const struct tsf_region *r = &p->regions[i];
+        if(key >= r->lokey && key <= r->hikey && velocity >= r->lovel && velocity <= r->hivel)
+            ++needed;
+    }
+    if(!needed) return 1;
+    int missing = needed;
+    struct tsf_voice *v = f->voices;
+    int releasing = 0;
+    for(int i = 0; i < f->voiceNum; ++i)
+    {
+        if(v[i].playingPreset == -1)
+        {
+            if(!--missing) return 1;
+        }
+        else if(v[i].ampenv.segment == TSF_SEGMENT_RELEASE)
+            ++releasing;
+    }
+
+    if(releasing >= missing)
+    {
+        // Defer changes until the entire request fits. Prefer older tails.
+        unsigned char reclaim[VMPU_POOL_SIZE] = {0};
+        while(missing > 0)
+        {
+            int pick = -1, best = 0;
+            for(int i = 0; i < f->voiceNum; ++i)
+            {
+                if(v[i].playingPreset == -1 || reclaim[i] || v[i].ampenv.segment != TSF_SEGMENT_RELEASE)
+                    continue;
+                int age = tsf_voice_envelope_release_samples(&v[i].ampenv, f->outSampleRate)
+                        - v[i].ampenv.samplesUntilNextSegment;
+                if(pick < 0 || age > best) { pick = i; best = age; }
+            }
+            if(pick < 0) break;
+            int count = 0;
+            BOOL whole = TRUE;
+            for(int i = 0; i < f->voiceNum; ++i)
+                if(v[i].playingPreset != -1 && v[i].playIndex == v[pick].playIndex)
+                {
+                    if(v[i].ampenv.segment != TSF_SEGMENT_RELEASE) whole = FALSE;
+                    ++count;
+                }
+            for(int i = 0; i < f->voiceNum; ++i)
+                if(v[i].playingPreset != -1 && v[i].playIndex == v[pick].playIndex)
+                    reclaim[i] = whole ? 1 : 2;
+            if(whole) missing -= count;
+        }
+        if(missing <= 0)
+        {
+            for(int i = 0; i < f->voiceNum; ++i)
+                if(reclaim[i] == 1) tsf_voice_kill(&v[i]);
+            return 1;
+        }
+    }
+    ++vmpu_t_rejected;
+    vmpu_t_rejected_layers += needed;
+    return 0;
+}
 static tsf *tsfrenderer;
 static int VMPU_base;
 
@@ -111,8 +190,10 @@ static void VMPU_Process_Messages(BOOL budgeted)
         midi_in_sysex = false;
         return;
     }
+    /* Leave time for voice selection, stolen tails and PCM even on a
+       deep queue. Spending a whole period here overruns the audio IRQ. */
     if(midi_available_ptr > VMPU_BACKLOG_PANIC) //game is outrunning the synth
-        limit *= 4;
+        limit = vmpu_period / 32 * 9;
 
     if(index < midi_available_ptr)
     {
@@ -451,77 +532,126 @@ static tsf* tsf_load_linear_memory(uint32_t linear_mem, int size)
 	return tsf_load(&stream);
 }
 
-BOOL VMPU_Init(int baseaddr, int* voices, int freq, const char* sf2)
+static int VMPU_LimitVoices(int active, int allowed, BOOL immediate);
+
+static void VMPU_ClearState(void)
 {
-    VMPU_base = 0x330;
-    if (*voices < 4) /* Geode: a 500 MHz LX cannot afford 32+ voices */
-        *voices = 4;
-    if (*voices > 256)
-        *voices = 256;
-    
-    tsfrenderer = tsf_load_filename(sf2);
-
-    if (tsfrenderer)
-    {
-        int channel = 0;
-        tsf_set_max_voices(tsfrenderer, 256); //pre-alloc
-        tsf_set_max_voices(tsfrenderer, *voices);
-        tsf_set_output(tsfrenderer, TSF_STEREO_INTERLEAVED, VMPU_RENDER_RATE(freq), 0);
-        for (channel = 15; channel >= 0; --channel)
-            tsf_channel_midi_control(tsfrenderer, channel, 121, 0);
-        tsf_channel_set_bank_preset(tsfrenderer, 9, 128, 0);
-
-        VMPU_base = baseaddr;
-
-        memcpy(loaded_sf2, sf2, min(strlen(sf2)+1, sizeof(loaded_sf2)));
-        loaded_sf2[sizeof(loaded_sf2)-1] = '\0';
-        return TRUE;
-    }
-    else
-    {
-        memset(loaded_sf2, 0, sizeof(loaded_sf2));
-        return FALSE;
-    }
+    midi_ptr = midi_available_ptr = midi_message_cntr = midi_running = 0;
+    midi_in_sysex = bReset = false;
+    midi_mpu_status = 0x80;
+    vmpu_ready = FALSE;
+    vmpu_msg_cost = 0;
+#if SBEMU_VMPU_HALFRATE
+    vmpu_has_carry = 0;
+    vmpu_prev[0] = vmpu_prev[1] = 0;
+    vmpu_carry[0] = vmpu_carry[1] = 0;
+#endif
 }
 
-BOOL VMPU_Reset(int baseaddr, int* voices, int freq, const char* sf2, uint32_t sf2_linear_mem, int bytes)
+BOOL VMPU_HasBank(void)
 {
-    VMPU_base = 0x330;
-    if (*voices < 4) /* Geode: a 500 MHz LX cannot afford 32+ voices */
-        *voices = 4;
-    if (*voices > 256)
-        *voices = 256;
+    return tsfrenderer != NULL || cached_bank != NULL;
+}
 
-    if(tsfrenderer && stricmp(loaded_sf2, sf2) != 0)
+void VMPU_Disable(BOOL discard_bank)
+{
+    if(tsfrenderer)
     {
-        tsf_close(tsfrenderer);
+        cached_bank = tsfrenderer;
         tsfrenderer = NULL;
+        for(int i = 0; i < cached_bank->voiceNum; ++i)
+            tsf_voice_kill(&cached_bank->voices[i]);
+        tsf_reset(cached_bank);
+        cached_bank->voicePlayIndex = 0;
     }
-
-    if(!tsfrenderer)
-        tsfrenderer = tsf_load_linear_memory(sf2_linear_mem, bytes);
-
-    if (tsfrenderer)
+    if(discard_bank)
     {
-        int channel = 0;
-        tsf_set_max_voices(tsfrenderer, 256); //pre-alloc
-        tsf_set_max_voices(tsfrenderer, *voices);
-        tsf_set_output(tsfrenderer, TSF_STEREO_INTERLEAVED, VMPU_RENDER_RATE(freq), 0);
-        for (channel = 15; channel >= 0; --channel)
-            tsf_channel_midi_control(tsfrenderer, channel, 121, 0);
-        tsf_channel_set_bank_preset(tsfrenderer, 9, 128, 0);
-
-        VMPU_base = baseaddr;
-
-        memcpy(loaded_sf2, sf2, min(strlen(sf2)+1, sizeof(loaded_sf2)));
-        loaded_sf2[sizeof(loaded_sf2)-1] = '\0';
-        return TRUE;
+        tsf_close(cached_bank);
+        cached_bank = NULL;
     }
-    else
+    VMPU_ClearState();
+}
+
+// maxVoiceNum keeps the allocated capacity. TinySoundFont iterates voiceNum
+// slots for allocation, mixing and MIDI control. Never resize in the ISR.
+static void VMPU_SetLimit(int limit)
+{
+    tsf *f = tsfrenderer;
+    if(limit < f->voiceNum)
     {
-        memset(loaded_sf2, 0, sizeof(loaded_sf2));
-        return FALSE;
+        int active = tsf_active_voice_count(f);
+        if(active > limit) VMPU_LimitVoices(active, limit, TRUE);
+        int dst = 0;
+        for(int i = 0; i < f->voiceNum; ++i)
+            if(f->voices[i].playingPreset != -1)
+            {
+                if(i != dst)
+                {
+                    f->voices[dst] = f->voices[i];
+                    tsf_voice_kill(&f->voices[i]);
+                }
+                ++dst;
+            }
     }
+    f->voiceNum = limit;
+}
+
+static tsf *VMPU_ReserveBank(tsf *bank)
+{
+    if(!bank) return NULL;
+    // Channel 15 allocates the entire MIDI channel array. Neither array
+    // may be grown later by a note or controller message in the ISR.
+    if(!tsf_set_max_voices(bank, VMPU_POOL_SIZE) || !tsf_channel_init(bank, 15))
+    {
+        tsf_close(bank);
+        return NULL;
+    }
+    return bank;
+}
+
+tsf *VMPU_PrepareBank(uint32_t data, int bytes)
+{
+    if(!data || bytes <= 0) return NULL;
+    return VMPU_ReserveBank(tsf_load_linear_memory(data, bytes));
+}
+
+void VMPU_CancelBank(tsf *bank)
+{
+    tsf_close(bank);
+}
+
+static BOOL VMPU_InstallBank(tsf *bank, int baseaddr, int voices, int freq)
+{
+    if(!bank) return FALSE;
+    tsf_set_output(bank, TSF_STEREO_INTERLEAVED, VMPU_RENDER_RATE(freq), 0);
+    for(int channel = 15; channel >= 0; --channel)
+        tsf_channel_midi_control(bank, channel, 121, 0);
+    tsf_channel_set_bank_preset(bank, 9, 128, 0);
+    // A replacement is ready. Until this point failure leaves the old bank intact.
+    if(bank != cached_bank) tsf_close(cached_bank);
+    cached_bank = NULL;
+    tsf_close(tsfrenderer);
+    tsfrenderer = bank;
+    bank->voiceNum = voices;
+    VMPU_base = baseaddr;
+    VMPU_ClearState();
+    return TRUE;
+}
+
+BOOL VMPU_Init(int baseaddr, int* voices, int freq, const char* sf2)
+{
+    if(!VMPU_VALID_LIMIT(*voices)) return FALSE;
+    return VMPU_InstallBank(VMPU_ReserveBank(tsf_load_filename(sf2)), baseaddr, *voices, freq);
+}
+
+BOOL VMPU_Reset(int baseaddr, int voices, int freq, tsf *bank)
+{
+    if(!VMPU_VALID_LIMIT(voices)) return FALSE;
+    if(bank) return VMPU_InstallBank(bank, baseaddr, voices, freq);
+    if(!tsfrenderer) return VMPU_InstallBank(cached_bank, baseaddr, voices, freq);
+    VMPU_base = baseaddr;
+    VMPU_SetLimit(voices);
+    return TRUE;
 }
 
 void VMPU_SetOutputRate(int freq)
@@ -569,14 +699,13 @@ BOOL VMPU_IsActive()
    the next two periods as well. Voices already in such a release are not
    counted. */
 #define VMPU_STEAL_RELEASE 0.0015f
-static void VMPU_LimitVoices(int active, int allowed)
+static int VMPU_LimitVoices(int active, int allowed, BOOL immediate)
 {
-    float score[256];
-    unsigned char taken[256], head[256], slot[128];
-    int used = 0;
-    struct tsf_voice *v, *vEnd = tsfrenderer->voices + tsfrenderer->voiceNum;
-    int n = (int)(vEnd - tsfrenderer->voices);
-    if(n > 255) n = 255; //0xFF marks a free slot below
+    float score[VMPU_POOL_SIZE];
+    unsigned char taken[VMPU_POOL_SIZE], head[VMPU_POOL_SIZE];
+    uint16_t slot[VMPU_POOL_SIZE]; // 0xffff leaves index 255 usable
+    struct tsf_voice *v;
+    int n = tsfrenderer->voiceNum;
     for(int i = 0; i < n; ++i)
     {
         v = tsfrenderer->voices + i;
@@ -585,7 +714,7 @@ static void VMPU_LimitVoices(int active, int allowed)
         score[i] = -1.0f;
         if(v->playingPreset == -1)
             continue;
-        if(v->ampenv.segment >= TSF_SEGMENT_RELEASE && v->ampenv.parameters.release <= VMPU_STEAL_RELEASE * 1.01f)
+        if(!immediate && v->ampenv.segment >= TSF_SEGMENT_RELEASE && v->ampenv.parameters.release <= VMPU_STEAL_RELEASE * 1.01f)
         {   //already being stolen: ends within this block
             taken[i] = 1;
             --active;
@@ -596,21 +725,16 @@ static void VMPU_LimitVoices(int active, int allowed)
             score[i] *= 0.5f; //a tail goes before a held note
     }
     //every layer takes the level of the loudest layer of its note (open-addressed table keyed by playIndex)
-    for(int i = 0; i < 128; ++i)
-        slot[i] = 0xFF;
+    memset(slot, 0xff, sizeof(slot));
     for(int i = 0; i < n; ++i)
     {
         if(score[i] < 0.0f)
             continue;
-        unsigned int h = tsfrenderer->voices[i].playIndex & 127;
-        while(slot[h] != 0xFF && tsfrenderer->voices[slot[h]].playIndex != tsfrenderer->voices[i].playIndex)
-            h = (h + 1) & 127;
-        if(slot[h] == 0xFF)
-        {
-            slot[h] = (unsigned char)i; //the first layer found keeps the maximum
-            if(++used >= 96) //table nearly full: leave the remaining layers on their own level
-                break;
-        }
+        unsigned int h = tsfrenderer->voices[i].playIndex & (VMPU_POOL_SIZE-1);
+        while(slot[h] != 0xffff && tsfrenderer->voices[slot[h]].playIndex != tsfrenderer->voices[i].playIndex)
+            h = (h + 1) & (VMPU_POOL_SIZE-1);
+        if(slot[h] == 0xffff)
+            slot[h] = i;
         else if(score[i] > score[slot[h]])
             score[slot[h]] = score[i];
         head[i] = slot[h];
@@ -634,7 +758,7 @@ static void VMPU_LimitVoices(int active, int allowed)
                 continue;
             taken[i] = 1;
             --active;
-            if(score[i] < 0.0005f) //inaudible (-66 dB): just drop it
+            if(immediate || score[i] < 0.0005f) //inaudible (-66 dB): just drop it
                 tsf_voice_kill(v);
             else
             {
@@ -642,8 +766,9 @@ static void VMPU_LimitVoices(int active, int allowed)
                 tsf_voice_envelope_nextsegment(&v->ampenv, TSF_SEGMENT_SUSTAIN, tsfrenderer->outSampleRate);
             }
         }
-        ++vmpu_t_stolen;
+        if(!immediate) ++vmpu_t_stolen;
     }
+    return active;
 }
 
 uint32_t VMPU_Telemetry(unsigned int selector, uint32_t* value)
@@ -659,18 +784,13 @@ uint32_t VMPU_Telemetry(unsigned int selector, uint32_t* value)
         case 6: *value = vmpu_t_deferred; break;   //periods that left messages queued
         case 7: *value = vmpu_period; break;       //period estimate in TSC cycles
         case 8: *value = vmpu_cost; break;         //peak-held cycles per voice-frame
+        case 9: *value = vmpu_t_after; break; //peak after selection, excluding newly stolen tails
+        case 10: *value = vmpu_t_rejected; break; //rejected Note On groups
+        case 11: *value = vmpu_t_rejected_layers; break;
         default: return 0;
     }
     return 1;
 }
-
-#if SBEMU_VMPU_HALFRATE
-#define VMPU_HALF_CHUNK 256 /* half-rate frames per render call */
-static int16_t vmpu_half[VMPU_HALF_CHUNK*2];
-static int16_t vmpu_prev[2];  /* last half-rate frame of the previous chunk */
-static int16_t vmpu_carry[2]; /* output frame left over by an odd request */
-static int vmpu_has_carry = 0;
-#endif
 
 void VMPU_GenSamples(int16_t* pcm16, int samples, int freq, BOOL domix)
 {
@@ -690,6 +810,7 @@ void VMPU_GenSamples(int16_t* pcm16, int samples, int freq, BOOL domix)
         nvoices = tsf_active_voice_count(tsfrenderer);
         frames = (samples + 1) / 2;
         if(nvoices > (int)vmpu_t_voicesmax) vmpu_t_voicesmax = nvoices;
+        int selected = nvoices;
         if(vmpu_ready && nvoices > VMPU_MIN_VOICES)
         {   //time left until the ISR share is used up, in voices of the measured cost
             uint32_t deadline = vmpu_period / 16 * vmpu_isr_share;
@@ -705,10 +826,11 @@ void VMPU_GenSamples(int16_t* pcm16, int samples, int freq, BOOL domix)
             if(allowed < VMPU_MIN_VOICES) allowed = VMPU_MIN_VOICES;
             if(nvoices > allowed)
             {
-                VMPU_LimitVoices(nvoices, allowed);
+                selected = VMPU_LimitVoices(nvoices, allowed, FALSE);
                 nvoices = tsf_active_voice_count(tsfrenderer);
             }
         }
+        if(selected > (int)vmpu_t_after) vmpu_t_after = selected;
         trender = vmpu_tsc();
 #if SBEMU_VMPU_HALFRATE
         /* TinySoundFont voices dominate the ISR on a 500 MHz Geode LX (24

@@ -11,6 +11,7 @@ extern "C" {
 
 //install/reinstall
 BOOL IRQGUARD_Install(uint8_t irq);
+BOOL IRQGUARD_Matches(uint8_t irq);
 
 //uninstall
 BOOL IRQGUARD_Uninstall();

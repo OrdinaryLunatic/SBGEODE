@@ -196,6 +196,47 @@ int _go32_dpmi_allocate_real_mode_callback_iret(_go32_dpmi_seginfo *info,
 						       (unsigned char *) 0, 0);
 }
 
+/* A software ISR may return a mask in EAX. Only CF can be selected.
+   Hardware IRQ and RETF callbacks keep their original templates. */
+int _go32_dpmi_allocate_real_mode_callback_status(_go32_dpmi_seginfo *info,
+                                                  __dpmi_regs *regs)
+{
+  static const unsigned char status_tail[] = {
+/* 4c */ 0x89, 0xc2,                   /* mov edx,eax              */
+/* 4e */ 0xeb, 0x02,                   /* jmp restore              */
+/* 50 */ 0x31, 0xd2,                   /* bypass: xor edx,edx      */
+/* 52 */ 0x1f, 0x07,                   /* restore: pop ds / pop es */
+         0x8b, 0x06,                   /* mov eax,[esi]            */
+         0x26, 0x89, 0x47, 0x2a,       /* mov es:[edi+42],eax      */
+         0x66, 0x8b, 0x46, 0x04,       /* mov ax,[esi+4]           */
+         0x26, 0x8a, 0x4f, 0x20,       /* mov cl,es:[edi+32]       */
+         0x30, 0xc1,                   /* xor cl,al                */
+         0x80, 0xe2, 0x01,             /* and dl,1                 */
+         0x20, 0xd1,                   /* and cl,dl                */
+         0x30, 0xc8,                   /* xor al,cl                */
+         0x66, 0x26, 0x89, 0x47, 0x20, /* mov es:[edi+32],ax       */
+         0x66, 0x26, 0x83, 0x47, 0x2e, 0x06, /* add es:[edi+46],6 */
+         0xcf                          /* iret                     */
+  };
+  const unsigned int prefix = 0x4c, size = prefix + sizeof(status_tail);
+  unsigned char *wrapper;
+  if (_go32_rmcb_stack_size < 512)
+    return 0x8015;
+  wrapper = (unsigned char *)malloc(size);
+  if (!wrapper)
+    return 0x8015;
+  if (_go32_dpmi_lock_data(wrapper, size)) {
+    free(wrapper);
+    return 0x8015;
+  }
+  memcpy(wrapper, wrapper_common, prefix);
+  wrapper[0x18] = 0x50 - 0x19; /* reentry has no handler result */
+  wrapper[0x3f] = 0x59;        /* pop ecx instead of eax */
+  wrapper[0x44] = 0xcc;        /* mov esp,ecx, preserving EAX */
+  memcpy(wrapper + prefix, status_tail, sizeof(status_tail));
+  return setup_rmcb(wrapper, info, regs, 0, 0);
+}
+
 int _go32_dpmi_free_real_mode_callback(_go32_dpmi_seginfo *info)
 {
   unsigned char *stack;

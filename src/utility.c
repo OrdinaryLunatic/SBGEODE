@@ -5,93 +5,87 @@
 #include "utility.h"
 
 // http://www.techhelpmanual.com/346-dos_environment.html
-// NOTE: this replaces the libc's default implementation of 'setenv'
-// the default setenv only sets env for current program (and its children)
-// this implementation set a global env (env block of COMMAND.COM) 
+int DOS_OpenEnvironment(struct DOS_Environment *env)
+{
+    // Find COMMAND.COM. A damaged parent chain must not hang the client.
+    DPMI_REG r = {0};
+    r.h.ah = 0x62;
+    if(DPMI_CallRealModeINT(0x21, &r) != 0 || (r.w.flags & CPU_CFLAG) || !r.w.bx) return -1;
+    uint32_t parent = r.w.bx;
+    for(unsigned depth = 0; ; ++depth)
+    {
+        if(!parent || depth == 256) return -1;
+        env->psp = parent << 4;
+        parent = DPMI_LoadW(env->psp + 0x16);
+        if(parent == env->psp >> 4) break;
+    }
+    env->address = (uint32_t)DPMI_LoadW(env->psp + 0x2C) << 4;
+    if(!env->address) return -1;
+    env->size = (uint32_t)DPMI_LoadW(env->address - 13) << 4;
+    if(!env->size || env->size > 0x10000) return -1;
+    env->data = malloc(env->size);
+    return env->data ? 0 : -1;
+}
+
+int DOS_EditEnvironment(struct DOS_Environment *env, const char *name, const char *value,
+                        int rewrite, int publish)
+{
+    if(!name || !value || !*name || !*value) return -1;
+    size_t namelen = strlen(name), vallen = strlen(value);
+    // Re-read before publication to preserve other variables. Never write
+    // through a stale segment or assume the block still has its old size.
+    if(DPMI_LoadW(env->psp + 0x2C) != env->address >> 4 ||
+       DPMI_LoadW(env->address - 13) != env->size >> 4) return -1;
+    char *buf = env->data;
+    DPMI_LMemcpy(DPMI_PTR2L(buf), env->address, env->size);
+
+    // Count the old entry as available space. Keep the other variables and
+    // the optional DOS program name following the double NUL intact.
+    char *end = buf + env->size, *s = buf, *entry = NULL;
+    size_t old = 0, needed = namelen + 1 + vallen + 1;
+    while(s < end && *s)
+    {
+        char* nul = memchr(s, 0, end-s);
+        if(!nul) return -1;
+        if(nul-s > namelen && s[namelen] == '=' && !memicmp(s, name, namelen))
+        {
+            if(!rewrite || entry) return -1; // ambiguous duplicate
+            entry = s;
+            old = nul+1-s;
+        }
+        s = nul+1;
+    }
+    if(s == end) return -1;
+    if(!entry) entry = s;
+    char* tail = s + 1;
+    if(s == buf)
+    {
+        if(*tail) return -1;
+        ++tail;
+        old = 1; // replace the first NUL in an empty environment
+    }
+    if(end-tail >= 2 && tail[0] == 1 && tail[1] == 0)
+    {
+        char* nul = memchr(tail+2, 0, end-tail-2);
+        if(!nul) return -1;
+        tail = nul+1;
+    }
+    if(needed > (size_t)(end-tail) + old) return -1;
+    if(!publish) return 0;
+    memmove(entry+needed, entry+old, tail-(entry+old));
+    sprintf(entry, "%s=%s", name, value);
+    DPMI_LMemcpy(env->address, DPMI_PTR2L(buf), env->size);
+    return 0;
+}
+
+// Replace libc setenv so callers update COMMAND.COM, not just this process.
 int setenv(const char *name, const char *value, int rewrite)
 {
-    int namelen;
-    int vallen;
-    if(name == NULL || value == NULL || (namelen=strlen(name)) == 0 || (vallen=strlen(value)) == 0)
-        return -1;
-
-    //find PSP of COMMAND.COM
-    uint32_t psp = 0;
-    uint32_t parent = 0;
-    {
-        DPMI_REG r = {0};
-        r.h.ah = 0x62;
-        DPMI_CallRealModeINT(0x21, &r);
-        parent = psp = r.w.bx;
-    }
-    do
-    {
-        psp = parent;
-        //printf("PSP:%x\n",psp);
-        parent = DPMI_LoadW((psp<<4)+0x16);
-    }while(parent != psp);
-    uint16_t env = DPMI_LoadW((parent<<4)+0x2C);
-    uint16_t mcb = env - 1;
-    uint16_t size = DPMI_LoadW((mcb<<4) + 0x03) << 4;
-    //printf("size:%d\n",size);
-
-    char* buf = (char*)malloc(size+namelen+1+vallen+1);
-    memset(buf, 0, size+namelen+1+vallen+1);
-    DPMI_LMemcpy(DPMI_PTR2L(buf), env<<4, size);
-    char* s;
-    s = buf;
-    do
-    {
-#if DEBUG && 0
-        s += printf("%s\n", s);
-#else
-        s += strlen(s) + 1;
-#endif        
-    }while(*s);
-    
-    if((s-buf+1) + (namelen+1)+1+(vallen+1) > size) //not enough space. TODO: allocate new
-    {
-        free(buf);
-        return -1;
-    }
-    
-    s = buf;
-    do
-    {
-        int len = strlen(s);
-        if(memicmp(s, name, namelen) == 0 && s[namelen] == '=')
-        {
-            if(rewrite)
-            {
-                memmove(s, s+len+1, size-(s-buf+len+1));
-                if(!*s) break; //bugfix (exposed in FreeDOS)
-                len = strlen(s);
-            }
-            else
-            {
-                free(buf);
-                return -1;
-            }
-        }
-        s += len+1;
-    }while(*s);
-    
-    *(s + sprintf(s, "%s=%s", name, value)+1)='\0';
-    //size = namelen + vallen + 3;
-
-    #if DEBUG && 0
-    s = buf;
-    do
-    {
-        s += printf("%s\n", s);
-    }while(*s);
-    #endif
-
-    //DPMI_StoreW((mcb<<4), (size+15)>>4);
-    DPMI_LMemcpy(env<<4, DPMI_PTR2L(buf), size);
-    free(buf);
-    
-    return 0;
+    struct DOS_Environment env;
+    if(DOS_OpenEnvironment(&env)) return -1;
+    int result = DOS_EditEnvironment(&env, name, value, rewrite, TRUE);
+    free(env.data);
+    return result;
 }
 
 #ifdef DJGPP

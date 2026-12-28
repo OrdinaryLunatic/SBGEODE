@@ -12,6 +12,11 @@ extern "C"
 
 void VIRQ_Init();
 
+static inline BOOL VIRQ_IsSupported(int irq)
+{
+    return irq == 5 || irq == 7 || irq == 9;
+}
+
 void VIRQ_Write(uint16_t port, uint8_t value);
 uint8_t VIRQ_Read(uint16_t port);
 

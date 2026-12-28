@@ -45,9 +45,12 @@ BOOL QEMM_GetIOPrtTrap_Context(DPMI_REG* regs); //get trap context, must be in p
 BOOL QEMM_Install_IOPortTrap(QEMM_IODT* inputp iodt, uint16_t count, QEMM_IOPT* outputp iopt);
 
 BOOL QEMM_Uninstall_IOPortTrap(QEMM_IOPT* inputp iopt);
+// Reconcile an existing group after a partially failed change.
+BOOL QEMM_EnsureIOPortTrap(QEMM_IODT* iodt, uint16_t count, QEMM_IOPT* iopt);
 // Free the cached wrapper and callback after the last trap is detached.
 void QEMM_ReleaseIOPortTrap(void);
-void QEMM_ResetOPL(void);
+void QEMM_ResetOPL(BOOL hardware);
+void QEMM_SetOPLTimers(uint8_t status, uint8_t pending, const uint64_t *deadline);
 
 void QEMM_UntrappedIO_Write(uint16_t port, uint8_t value);
 uint8_t QEMM_UntrappedIO_Read(uint16_t port);

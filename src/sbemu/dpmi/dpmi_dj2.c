@@ -570,15 +570,92 @@ static void __NAKED DPMI_RMISR_ChainedWrapper()
 static void __NAKED DPMI_RMISR_ChainedWrapperEnd() {}
 
 //http://www.delorie.com/djgpp/v2faq/faq18_9.html
-uint16_t DPMI_InstallRealModeISR(uint8_t i, void(*ISR_RM)(void), DPMI_REG* RMReg, DPMI_ISR_HANDLE* outputp handle, BOOL chained)
+extern int _go32_dpmi_allocate_real_mode_callback_status(_go32_dpmi_seginfo *, __dpmi_regs *);
+
+// HDPMI32i uses the same word for the far call segment in callrmproc_rm
+// and the callback CS in rmcb_rm (I31SWT.ASM). With IF restored by POPF,
+// a hardware IRQ can arrive just before CALL and replace the target CS.
+// Recognize this host layout once, before installing the hardware vector.
+// AMIS, chained callbacks and other host layouts keep their original path.
+static BOOL DPMI_PendingCallHost(uint32_t cb)
 {
-    if(i < 0 || i > 255 || handle == NULL || ISR_RM == NULL || RMReg == NULL)
+    if(cb < 0x1000 || cb >= 0x9ff00 || (cb & 15) != 12)
+        return FALSE;
+    uint32_t base = cb - 0x77c;
+    // PUSH CS / JMP FAR host:0786, then POP CS:[01be].
+    // The callback CS is an alias of the host segment, not the host itself.
+    return DPMI_LoadD(cb+4) == 0x0786ea0e && DPMI_LoadW(cb+8) == base>>4 &&
+           DPMI_LoadD(base+0x78e) == 0xbe068f2e && DPMI_LoadB(base+0x792) == 1 &&
+           // POPF / CALL FAR CS:[01bc] / PUSHF
+           DPMI_LoadD(base+0x7c8) == 0x1eff2e9d && DPMI_LoadW(base+0x7cc) == 0x1bc &&
+           DPMI_LoadB(base+0x7ce) == 0x9c;
+}
+
+// Relocatable 16-bit prefix. Its first six bytes are the original callback
+// and the host segment. Use assembler boundaries even when LTO reorders C.
+extern const uint8_t DPMI_CallGuard[] __asm__("sb_call_guard");
+extern const uint8_t DPMI_CallGuardEnd[] __asm__("sb_call_guard_end");
+__asm__(".intel_syntax noprefix\n\t.code16\n\t"
+    _ASM(.text)
+    _ASM(.globl sb_call_guard, sb_call_guard_end)
+    _ASM(sb_call_guard:)
+    _ASM(.long 0)
+    _ASM(.word 0)
+    _ASM(pushf)
+    _ASM(push bp)
+    _ASM(mov bp, sp)
+    _ASM(cmp word ptr [bp+4], 0x7c9)
+    _ASM(jne 1f)
+    _ASM(push ax)
+    _ASM(mov ax, [bp+6])
+    _ASM(cmp ax, word ptr cs:[4])
+    _ASM(pop ax)
+    _ASM(jne 1f)
+    _ASM(test word ptr [bp+8], 0x100) // leave single stepping alone
+    _ASM(jnz 1f)
+    _ASM(pop bp)
+    _ASM(popf)
+
+    // Resolve the pending CALL while the destination is still intact.
+    // Input at BP+6: IP, CS, FLAGS. Output at BP+2: target IP, target CS,
+    // FLAGS, return IP, return CS. IRET thus resumes at the callee, with
+    // the same stack that CALL FAR would have built. No host data writes.
+    _ASM(push bp)
+    _ASM(push bp)
+    _ASM(push bp)
+    _ASM(mov bp, sp)
+    _ASM(push ax)
+    _ASM(push ds)
+    _ASM(mov ds, [bp+8])
+    _ASM(mov ax, [bp+10])
+    _ASM(mov [bp+6], ax)
+    _ASM(mov word ptr [bp+8], 0x7ce)
+    _ASM(mov [bp+10], ds)
+    _ASM(mov ax, [0x1bc])
+    _ASM(mov [bp+2], ax)
+    _ASM(mov ax, [0x1be])
+    _ASM(mov [bp+4], ax)
+    _ASM(pop ds)
+    _ASM(pop ax)
+    _ASM(pop bp)
+    _ASM(jmp dword ptr cs:[0])
+    _ASM(1:)
+    _ASM(pop bp)
+    _ASM(popf)
+    _ASM(jmp dword ptr cs:[0])
+    _ASM(sb_call_guard_end:)
+_ASM_END16
+
+static uint16_t DPMI_InstallRMCallback(uint8_t i, uintptr_t entry, DPMI_REG* RMReg, DPMI_ISR_HANDLE* handle, BOOL chained, BOOL status)
+{
+    if(handle == NULL || !entry || RMReg == NULL)
         return -1;
         
     _go32_dpmi_seginfo go32pa_rm = {0};
     go32pa_rm.pm_selector = _my_cs();
-    go32pa_rm.pm_offset = (uintptr_t)ISR_RM;
-    if(_go32_dpmi_allocate_real_mode_callback_iret(&go32pa_rm, (_go32_dpmi_registers*)RMReg) != 0)
+    go32pa_rm.pm_offset = entry;
+    if((status ? _go32_dpmi_allocate_real_mode_callback_status : _go32_dpmi_allocate_real_mode_callback_iret)
+       (&go32pa_rm, (_go32_dpmi_registers*)RMReg) != 0)
         return -1;
     __dpmi_raddr ra;
     #if RAW_HOOK
@@ -599,7 +676,24 @@ uint16_t DPMI_InstallRealModeISR(uint8_t i, void(*ISR_RM)(void), DPMI_REG* RMReg
     //there's no go32 chained api for realmode, either we edit gormcb.c
     //or we allocate extra memory and do it on our own
     handle->chainedDOSMem = 0;
-    if(chained)
+    if(!chained && !status && DPMI_PendingCallHost(DPMI_SEGOFF2L(callback.rm_segment,callback.rm_offset)))
+    {
+        const uint32_t size = (uintptr_t)DPMI_CallGuardEnd - (uintptr_t)DPMI_CallGuard;
+        handle->chainedDOSMem = DPMI_HighMalloc((size+15)>>4, TRUE);
+        if(!handle->chainedDOSMem)
+        {
+            _go32_dpmi_free_real_mode_callback(&go32pa_rm);
+            return -1;
+        }
+        uint32_t addr = DPMI_SEGOFF2L(handle->chainedDOSMem, 0);
+        DPMI_LMemcpy(addr, DPMI_PTR2L((void*)DPMI_CallGuard), size);
+        DPMI_StoreW(addr, callback.rm_offset);
+        DPMI_StoreW(addr+2, callback.rm_segment);
+        DPMI_StoreW(addr+4, DPMI_LoadW(DPMI_SEGOFF2L(callback.rm_segment,callback.rm_offset)+8));
+        go32pa_rm.rm_segment = (uint16_t)handle->chainedDOSMem;
+        go32pa_rm.rm_offset = 6;
+    }
+    else if(chained)
     {
         uint32_t codesize = (uintptr_t)&DPMI_RMISR_ChainedWrapperEnd - (uintptr_t)&DPMI_RMISR_ChainedWrapper;
         const uint32_t extra_size = 11;  //+target + chained next (both real mode far ptr) + irqunmask + irq
@@ -677,12 +771,22 @@ uint16_t DPMI_InstallRealModeISR(uint8_t i, void(*ISR_RM)(void), DPMI_REG* RMReg
         _go32_dpmi_seginfo callbackToFree = callback;
         _go32_dpmi_free_real_mode_callback(&callbackToFree);
         
-        if(chained && handle->chainedDOSMem)
+        if(handle->chainedDOSMem)
             DPMI_HighFree(handle->chainedDOSMem);
 
         memset(handle, 0, sizeof(*handle));
     }
     return (uint16_t)result;
+}
+
+uint16_t DPMI_InstallRealModeISR(uint8_t i, void(*ISR_RM)(void), DPMI_REG* RMReg, DPMI_ISR_HANDLE* outputp handle, BOOL chained)
+{
+    return DPMI_InstallRMCallback(i, (uintptr_t)ISR_RM, RMReg, handle, chained, FALSE);
+}
+
+uint16_t DPMI_InstallRealModeStatusISR(uint8_t i, uint32_t(*ISR_RM)(void), DPMI_REG* RMReg, DPMI_ISR_HANDLE* outputp handle)
+{
+    return DPMI_InstallRMCallback(i, (uintptr_t)ISR_RM, RMReg, handle, FALSE, TRUE);
 }
 
 uint16_t DPMI_InstallRealModeISR_Direct(uint8_t i, uint16_t seg, uint16_t off, DPMI_ISR_HANDLE* outputp handle, BOOL rawIVT)
@@ -698,8 +802,8 @@ uint16_t DPMI_InstallRealModeISR_Direct(uint8_t i, uint16_t seg, uint16_t off, D
         ra.segment = DPMI_LoadW(i*4+2);
         STIL();
     }
-    else
-        __dpmi_get_real_mode_interrupt_vector(i, &ra);
+    else if(__dpmi_get_real_mode_interrupt_vector(i, &ra) != 0)
+        return (uint16_t)-1; // Never replace a vector we could not save.
     
     int result = -1;
     if(rawIVT)
@@ -780,12 +884,10 @@ uint16_t DPMI_UninstallISR(DPMI_ISR_HANDLE* inputp handle)
 
     memcpy(&go32pa, handle->internal1, sizeof(go32pa));
 
+    if(handle->chainedDOSMem)
+        DPMI_HighFree(handle->chainedDOSMem);
     if(handle->chained) //chained go32 wrapper cannot be freed.
-    {
-        if(handle->chainedDOSMem)
-            DPMI_HighFree(handle->chainedDOSMem);
         return (uint16_t)result;
-    }
     if(go32pa.pm_offset)
         result |= _go32_dpmi_free_iret_wrapper(&go32pa);
     return (uint16_t)result;

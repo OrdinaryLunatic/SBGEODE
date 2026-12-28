@@ -1,13 +1,15 @@
-SBGEODE 1.0.1 for DOS
+SBGEODE 1.0.2 for DOS
 AMD Geode LX / CS5536 AC'97
 
 MS-DOS 6.22 is the primary platform. Operation has also been confirmed
 on FreeDOS and MS-DOS 7.1.
 
-UPGRADING FROM 1.0
+UPGRADING FROM 1.0.1
 
 Replace SBGEODE.EXE and reboot DOS before loading the new version.
-Keep your existing command line and BLASTER settings.
+Keep your BLASTER settings. If you use SoundFont MIDI, check the voice
+limit. /VMPU and /VMPU=1 now select 128 voices. Use /VMPU=64 to cap
+playback at 64. Version 1.0.2 enforces explicit limits of 32 to 256.
 
 QUICK START
 
@@ -28,8 +30,16 @@ MIDI, supply a SoundFont 2 bank and install the driver with, for example,
 
   SBGEODE.EXE /T=6 /VMPU=1 /VMSF=C:\MIDI\BANK.SF2
 
-Select General MIDI at port 330h in the application. /VMPU=1 allows
-64 simultaneous voices.
+Select General MIDI at port 330h in the application. A note may use
+several voices. Dense MIDI passages can delay or cut notes short.
+While MIDI voices are active, software OPL pauses. Digital effects
+can play with either music device.
+
+Geode accepts /K (4000-192000 Hz) and /O (0 or 1) for compatibility
+with existing batch files. The driver reports the requested settings.
+Output stays at 48 kHz with the same routing. Changing only /K and /O
+leaves playback running. Stop PCM playback before using /R to restart
+the audio driver.
 
 TROUBLESHOOTING
 
@@ -41,6 +51,12 @@ This can reduce the memory available to other legacy XMS clients.
 
 If a DOS extender chooses VCPI ahead of DPMI, install HDPMI32i and
 try SBGEODE.EXE /T=6 /NOVCPI. This requires a DPMI-capable extender.
+
+A long video BIOS call can interrupt sound during a mode change.
+
+Check ERRORLEVEL after changing resident settings. If it is 2, compare
+SBGEODE.EXE's reported settings with BLASTER in the output of SET.
+Do not repeat /R automatically.
 
 Use SBGEODE.EXE /? for command-line help. Running SBGEODE.EXE with no
 arguments after installation reports the resident settings.

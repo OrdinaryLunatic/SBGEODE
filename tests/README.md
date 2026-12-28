@@ -1,0 +1,113 @@
+# SBGEODE regression tests
+
+[На русском](#на-русском)
+
+Run the commands from the repository root on Linux. The automated tests use synthetic input and emulated I/O. They require no DOS installation, game files or serial connection.
+
+## Host checks
+
+Use Bash, Python 3, GCC and G++ with the undefined behavior sanitizer (UBSan). GitHub Actions checks shell syntax, compiles the Python scripts and runs these three tests on pushes, pull requests and manual runs.
+
+```sh
+bash tests/arithmetic.sh
+bash tests/filters.sh
+bash tests/direct_dac.sh
+```
+
+- `arithmetic.sh` builds the DC blocker from `main.c` and exercises DBOPL percussion in mono and stereo. A sanitizer report fails the test.
+- `filters.sh` compares split and contiguous output from the driver's resampling and filtering code. Over ten minutes at 11,025 and 44,100 Hz, linear and eight-tap resampling must consume the expected number of input frames within one frame, including lookahead. The test also checks stereo isolation, high-frequency rejection and 16-bit saturation.
+- `direct_dac.sh` checks queue bounds and sample order under UBSan. On overflow the queue retains the first 1,024 samples until drained.
+
+## DJGPP and Unicorn
+
+Run this suite locally. Use a full Git checkout with the `v1.0` tag, DJGPP GCC 12.2.0 (prefix `i586-pc-msdosdjgpp-`), NASM 2.16.03, GNU Make, host GCC and Python 3 with Unicorn 2.1.4. Keep Python assertions enabled.
+
+```sh
+python3 -B tests/build_deps.py
+bash tests/check_vmpu.sh --with-opl
+```
+
+1. `build_deps.py` works on an isolated copy. It checks that header, makefile, compiler and compilation flag changes rebuild the affected objects. Linker flag changes must preserve the objects. Changing only `V` must leave the objects and executable untouched. If you replace tools at the same paths, run `make distclean` in `src` before rebuilding.
+2. `check_vmpu.sh` builds `v1.0` in `baseline` and the working tree in `fixed`. The zero-frame test expects 30 divide errors on the control and none on the current build. The synthesized PCM hashes must match. The suite also checks TSR updates and recovery, AMIS, BLASTER, VDMA, EOP and [OPL and MIDI telemetry](opl_midi.md). The `--with-opl` option adds the FM runtime comparison.
+
+## Repeating individual tests
+
+Replace the example path below with the directory printed after `Builds and logs in` on the first line of `check_vmpu.sh`. Keep the stripped `SBGEODE.EXE`, `link.map` and `symbols.txt` from the same build together. Check the SHA-256 of the executable because different builds can share a version string.
+
+```sh
+build='/tmp/sbgeode-check-XXXXXX'
+python3 -B tests/specific_eoi.py "$build/fixed"
+python3 -B tests/irq_window.py "$build/fixed"
+python3 -B tests/dsp_auto.py "$build/fixed"
+python3 -B tests/pcm_switch.py "$build/fixed"
+python3 -B tests/direct_dac.py "$build/fixed"
+python3 -B tests/dsp_pending.py "$build/fixed"
+python3 -B tests/dma_pause.py "$build/fixed"
+python3 -B tests/pcm_history.py "$build/fixed"
+python3 -B tests/pcm_tail.py "$build/fixed"
+```
+
+- The PIC checks cover IRQ 5, 7 and 9 on both `/VIRQ` routes, including ACK, EOI and the next DMA refill. The `irq_window.py` test installs the real-mode callback with two relocated HDPMI layouts and checks the pending far call, normal interrupt frame, signature mismatches and vector restoration.
+- The DSP checks cover commands 45h and 47h before and after auto-init exit, mismatched widths, repeated commands, pending commands and pause combinations. Direct DAC output is deferred during DMA.
+- PCM tests switch from mono on DMA 1 (D1) to stereo on DMA 5 (H5) during a guest interrupt, check period completion at very low rates and verify silence padding for a missing stereo channel. `pcm_history.py` uses host GCC to build the filter tables from the current sources and compares them with the DJGPP reference at 48 kHz.
+
+## Hardware verification
+
+Unicorn models DOS, DPMI, the controllers and the guest handler. Measure timing separately on the target Geode. Check the actual TSR and BLASTER settings, exit codes, PCM continuity, unknown DSP commands (S18) during playback, ISR latency and EOP errors. Compare recordings with identical IRQ, DMA and `/VIRQ` settings. Results apply to the tested platform.
+
+## На русском
+
+[English version](#sbgeode-regression-tests)
+
+Запускайте команды из корневого каталога репозитория под Linux. Автоматические тесты используют синтетические данные и эмулируют операции ввода-вывода. Устанавливать DOS, подключать последовательный порт и подготавливать файлы игр не требуется.
+
+### Проверки на хосте
+
+Нужны Bash, Python 3, GCC и G++ с поддержкой проверки неопределённого поведения (UBSan). При отправке изменений, создании и обновлении запросов на слияние и ручном запуске GitHub Actions проверяет синтаксис сценариев оболочки, компилирует скрипты Python и запускает три теста.
+
+```sh
+bash tests/arithmetic.sh
+bash tests/filters.sh
+bash tests/direct_dac.sh
+```
+
+- `arithmetic.sh` собирает фильтр постоянной составляющей из `main.c` и проверяет синтез ударных DBOPL в моно и стерео. При срабатывании UBSan тест завершается ошибкой.
+- `filters.sh` сравнивает результаты ресемплинга и фильтрации в драйвере при обработке звука по частям и целиком. За десять минут при 11 025 и 44 100 Гц расход входных кадров для линейного и восьмиточечного ресемплинга должен отличаться от расчётного не более чем на один кадр с учётом чтения вперёд. Тест также проверяет разделение стереоканалов, подавление высоких частот и ограничение сигнала в пределах 16 бит.
+- `direct_dac.sh` проверяет границы очереди и порядок отсчётов под UBSan. При переполнении очередь сохраняет первые 1 024 отсчёта до выгрузки.
+
+### DJGPP и Unicorn
+
+Запускайте эти тесты локально. Нужны полная копия Git-репозитория с тегом `v1.0`, DJGPP GCC 12.2.0 (префикс `i586-pc-msdosdjgpp-`), NASM 2.16.03, GNU Make, GCC для хоста и Python 3 с Unicorn 2.1.4. Не отключайте проверки утверждений Python.
+
+```sh
+python3 -B tests/build_deps.py
+bash tests/check_vmpu.sh --with-opl
+```
+
+1. `build_deps.py` работает с отдельной копией исходников. Тест проверяет пересборку затронутых объектных файлов при изменении заголовков, makefile, компилятора и параметров компиляции. Изменение параметров компоновщика должно сохранять объектные файлы. Изменение только `V` должно сохранять и объектные файлы, и исполняемый файл. Если вы заменили инструменты по тем же путям, перед пересборкой выполните `make distclean` в каталоге `src`.
+2. `check_vmpu.sh` собирает `v1.0` в каталоге `baseline`, а текущую рабочую копию в `fixed`. Тест обработки нулевого числа кадров ожидает 30 ошибок деления в контрольной версии и ни одной в текущей. Хеши синтезированного PCM должны совпасть. Набор тестов также проверяет изменение настроек TSR и восстановление после ошибок, AMIS, BLASTER, VDMA, EOP и [телеметрию OPL и MIDI](opl_midi.md#на-русском). Параметр `--with-opl` добавляет сравнение работы FM-синтезатора.
+
+### Повторный запуск отдельных тестов
+
+Замените путь в примере на каталог, который `check_vmpu.sh` выводит в первой строке после `Builds and logs in`. Храните вместе `SBGEODE.EXE` без отладочных символов, `link.map` и `symbols.txt` одной сборки. Сверяйте SHA-256 исполняемого файла, поскольку у разных сборок может совпадать строка версии.
+
+```sh
+build='/tmp/sbgeode-check-XXXXXX'
+python3 -B tests/specific_eoi.py "$build/fixed"
+python3 -B tests/irq_window.py "$build/fixed"
+python3 -B tests/dsp_auto.py "$build/fixed"
+python3 -B tests/pcm_switch.py "$build/fixed"
+python3 -B tests/direct_dac.py "$build/fixed"
+python3 -B tests/dsp_pending.py "$build/fixed"
+python3 -B tests/dma_pause.py "$build/fixed"
+python3 -B tests/pcm_history.py "$build/fixed"
+python3 -B tests/pcm_tail.py "$build/fixed"
+```
+
+- Проверки PIC охватывают IRQ 5, 7 и 9 при обоих вариантах `/VIRQ`, включая ACK, EOI и следующее пополнение буфера DMA. Тест `irq_window.py` устанавливает обработчик реального режима при двух вариантах размещения HDPMI и проверяет ожидающий дальний вызов, обычный кадр прерывания, несовпадение сигнатур и восстановление вектора.
+- Проверки DSP охватывают команды 45h и 47h до и после выхода из режима автоинициализации, несовпадение разрядности, повторные и незавершённые команды и сочетания команд паузы. Во время DMA вывод Direct DAC откладывается.
+- Тесты PCM во время гостевого прерывания переключают монофонический вывод через DMA 1 (D1) на стереофонический через DMA 5 (H5), проверяют завершение периодов при очень низких частотах и дополнение отсутствующего стереоканала тишиной. Скрипт `pcm_history.py` с помощью GCC хоста собирает таблицы фильтра из текущих исходников и сверяет их с эталоном DJGPP для 48 кГц.
+
+### Проверка на оборудовании
+
+Unicorn моделирует службы DOS и DPMI, контроллеры и гостевой обработчик. Задержки измеряйте отдельно на целевом Geode. Проверьте фактические настройки TSR и BLASTER, коды завершения, непрерывность PCM, неизвестные команды DSP (S18) при воспроизведении, задержки ISR и ошибки EOP. Сравнивайте записи при одинаковых настройках IRQ, DMA и `/VIRQ`. Результаты относятся к проверенной платформе.

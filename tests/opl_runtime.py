@@ -49,10 +49,14 @@ class Driver:
         self.alloc, self.init, self.writes = [], [], 0
         self.rm = Uc(UC_ARCH_X86, UC_MODE_16)
         self.rm.mem_map(0, 0x10000)
-        wrapper = bytes(u.mem_read(s['QEMM_RM_Wrapper'], 96))
-        self.callback = 6 + wrapper.index(b'\x2e\xff\x1e\0\0\xcb')
-        self.rm.mem_write(6, wrapper)
-        self.rm.hook_add(UC_HOOK_CODE, lambda m,*_: m.emu_stop(), None, self.callback, self.callback)
+        wrapper = bytes(u.mem_read(s['QEMM_RM_Wrapper'], 192))
+        call = wrapper.index(b'\x2e\xff\x1e\0\0\xcb')
+        # The release PCM reference still contains the old six-byte header.
+        self.rm_entry = 24 if b'\x0f\x31' in wrapper[:call] else 6
+        self.callback = self.rm_entry + call
+        self.rm.mem_write(self.rm_entry, wrapper)
+        self.rm.reg_write(SP, 0xff00)
+        self.rm.hook_add(UC_HOOK_CODE, self.stop_rm)
         self.set(CW, 0x27f)
         # DPMI_StoreW switches DS to the linear selector for the DOS wrapper.
         self.put(0x190000, 0, 0, 0xffff, 0x00cf9300)
@@ -178,10 +182,12 @@ class Driver:
             assert self.call('QEMM_Install_IOPortTrap',dma,40,self.s['MAIN_VDMA_IOPT'])
         if pm:
             assert self.call('HDPMIPT_Install_IOPortTrap',0,15,dma,16,self.s['MAIN_VDMA_IOPT_PM1'])
-        # DJGPP LTO passes the sole argument of these static functions in EAX.
+        # DJGPP LTO passes these static functions' arguments in EAX, EDX.
         self.set(AX,48000)
+        self.set(DX,fmq)
         assert self.call('MAIN_InitOPL')
         self.set(AX,self.s['MAIN_Options'])
+        self.set(DX,3)  # TRAP_BOTH
         assert self.call('MAIN_SetSoundPorts')
         assert self.get('OPL3EMU_Chip') and self.get('OPL3EMU_TimerMHz')==500
         self.check()
@@ -205,7 +211,7 @@ class Driver:
             assert all(self.get(self.opt[k])==v for k,v in opts.items())
         self.check()
 
-    def check(self):
+    def check(self, foreign_rm=()):
         base = self.get(self.opt['A'])
         fm = set(range(0x388,0x38c)) | {base+i for i in (0,1,2,3,8,9)}
         core = {base+i for i in (4,5,6,10,12,14,15)}
@@ -228,7 +234,11 @@ class Driver:
             assert set(links)&ports==(want if self.get(self.opt[mode]) else set())
             assert host&(fm|core)==set(links)&(fm|core)
             if not self.get(self.opt[mode]):
-                assert not host and not links
+                assert not links and host == (set(foreign_rm) if mode=='RM' else set())
+
+    def stop_rm(self, m, addr, size, _):
+        if addr == self.callback or m.mem_read(addr, 1) == b'\xcb':
+            m.emu_stop()
 
     def io(self,mode,p,value=None):
         out = int(value is not None)
@@ -240,14 +250,18 @@ class Driver:
             return self.call('HDPMIPT_TrapHandler')&255
         assert p in self.qpi
         m = self.rm
-        m.mem_write(4,bytes(self.u.mem_read(DOS+4,2)))
-        for reg,v in ((AX,value or 0),(CX,out),(DX,p)):
+        n = self.rm_entry - 4
+        m.mem_write(4,bytes(self.u.mem_read(DOS+4,n)))
+        for reg,v in ((AX,0xabcd1200 | (value or 0)),(CX,out),(DX,p),(FLAGS,0x203)):
             m.reg_write(reg,v)
-        m.emu_start(6,self.callback+5,count=40)
-        self.u.mem_write(DOS+4,bytes(m.mem_read(4,2)))
-        if m.reg_read(IP)==self.callback+5:
+        m.emu_start(self.rm_entry,0,count=60)
+        self.u.mem_write(DOS+4,bytes(m.mem_read(4,n)))
+        assert (m.reg_read(SP),m.reg_read(DX),m.reg_read(CX)) == (0xff00,p,out)
+        assert m.reg_read(AX) >> 8 == 0xabcd12 and m.reg_read(FLAGS) & 0x200
+        if m.reg_read(IP)!=self.callback:
+            assert m.mem_read(m.reg_read(IP),1)==b'\xcb' and not m.reg_read(FLAGS)&1
+            assert p==0x388 and not out
             return m.reg_read(AX)&255
-        assert m.reg_read(IP)==self.callback
         r = self.s['QEMM_TrapHandlerREG']
         self.put(r+20,p,out,value or 0,1)
         self.call('QEMM_TrapHandler')
@@ -324,7 +338,11 @@ def cycle(path,on):
     assert r.get('MAIN_OPLTail')
     r.io('RM',0x388,4)
     r.io('RM',0x389,0x21)
-    assert r.io('RM',0x388)==0xc0
+    for _ in range(100):
+        if r.io('RM',0x388)==0xc0:
+            break
+    else:
+        raise AssertionError('RM timer did not expire')
     assert r.get('OPL3EMU_TimerRunning',1)==1
     r.change(OPL=0)
     assert not r.get('MAIN_OPLTail') and not r.call('OPL3EMU_IsActive')
@@ -384,8 +402,122 @@ def pm_dispatch(path):
     print('PASS direct PM OPL reads/writes, SB alias fallback, disable/re-enable')
 
 
+def pm_wrapper(path):
+    # Exercise both the stackless read and the path through both LSS and
+    # the far return. The client has a distinct flat SS and a guarded stack.
+    from unicorn.x86_const import (UC_X86_REG_CS as CS, UC_X86_REG_EBP as BP,
+                                   UC_X86_REG_EBX as BX)
+    r = Driver(path).boot(1)
+    r.put(0x190010, 0xffff, 0x00cf9a00, 0xffff, 0x00cf9300)
+    r.set(UC_X86_REG_GDTR, (0, 0x190000, 31, 0))
+    r.set(CS, 16)
+    entry = r.s['HDPMIPT_TrapHandlerWrapper']
+    private = r.get('HDPMIPT_NewStack')
+    saves = ((BX, 0x4b5c6d7e), (BP, 0x81234567), (SI, 0x789abcde), (DI, 0xfedcba98))
+    seen = []
+
+    def callee(u, addr, size, _):
+        seen.append((r.reg(UC_X86_REG_SS), r.reg(SP), r.reg(AX), r.reg(DX), r.reg(CX)))
+
+    hook = r.s['HDPMIPT_TrapHandler']
+    r.u.hook_add(UC_HOOK_CODE, callee, None, hook, hook)
+
+    def trap(p, value, out=0, enabled=0):
+        r.put(STACK-12, 0x89abcdef, STOP, 16, 0x01234567)
+        r.put(r.s['QEMM_TrapFlags'], 0x80)
+        for reg, val in (*saves, (UC_X86_REG_SS, 24), (SP, STACK-8), (FLAGS, 2 | enabled),
+                         (AX, value), (DX, p), (CX, out)):
+            r.set(reg, val)
+        seen.clear()
+        r.u.emu_start(entry, STOP, count=20000)
+        assert r.reg(IP) == STOP and r.reg(CS) == 16
+        assert (r.reg(UC_X86_REG_SS), r.reg(SP)) == (24, STACK)
+        assert r.get(STACK-12) == 0x89abcdef and r.get(STACK) == 0x01234567
+        assert all(r.reg(k) == v for k, v in saves)
+        assert r.reg(FLAGS) & 512 == enabled and r.get('QEMM_TrapFlags') == 0x81
+        if 0x388 <= p <= 0x38b:
+            assert not seen
+        else:
+            assert seen == [(8, private-4, value, p, out)]
+        r.set(UC_X86_REG_SS, 8)
+        return r.reg(AX)
+
+    for enabled in (0, 512):
+        for p in (0x388, 0x389, 0x38a, 0x38b, 0x220, 0x228):
+            assert trap(p, 0x987654ab, 0, enabled) == 0x98765400
+        for p in (0x387, 0x38c, 0x10388, 0xffffffff):
+            assert trap(p, 0x12345678, 0, enabled) == 0x12345678
+    for i, value in ((2, 255), (4, 0x21)):
+        assert trap(0x388, i, 1) == i
+        assert trap(0x389, value, 1) == value
+    for _ in range(100):
+        if trap(0x389, 0x123456ab) == 0x123456c0:
+            break
+    else:
+        raise AssertionError('PM timer polling through wrapper')
+    assert trap(0x389, 0, 1) == 0
+    for p in (0x388, 0x389):
+        assert trap(p, 0xffffff12) == 0xffffffc0
+    assert trap(0x389, 0x80, 1) == 0x80
+    assert trap(0x388, 0x12) == 0
+    r.change(OPL=0)
+    for p in range(0x388, 0x38c):
+        assert trap(p, 0x123456ab) == 0x123456ab
+    r.change(OPL=1)
+    # A different registered handler must see every bit of each argument.
+    slot = r.s['HDPMIPT_OPL']
+    saved = bytes(r.u.mem_read(slot, 16))
+    # mov eax,[esp+4] / xor eax,[esp+8] / xor eax,[esp+12] / ret
+    r.u.mem_write(BUF, bytes.fromhex('8b442404 33442408 3344240c c3'))
+    def inspect(u, addr, size, _):
+        assert r.reg(UC_X86_REG_SS) == 8 and r.reg(SP) == private-20
+        assert r.get('QEMM_TrapFlags') == 0x81
+
+    r.u.hook_add(UC_HOOK_CODE, inspect, None, BUF, BUF)
+    for i in range(4):
+        r.put(slot+4*i, BUF)
+        p = 0x388+i
+        for direction in (0, 1, 0x100, 0xffffffff):
+            assert trap(p, 0x123456ab, direction) == (p ^ 0x123456ab ^ direction)
+        r.put(slot+4*i, 0)
+        assert trap(p, 0x123456ab, 0) == 0x123456ab
+        assert trap(p, 0x123456ab, 1) == 0x123456ab
+        r.u.mem_write(slot, saved)
+    assert trap(0x388, 0x123456ab) == 0x12345600
+    # Record SS transitions in the actual entry and verify full EAX/IF.
+    stacks = set()
+    def stack(u, addr, size, _):
+        stacks.add(r.reg(UC_X86_REG_SS))
+    r.u.hook_add(UC_HOOK_CODE, stack)
+    def poll(p, v, want, fast):
+        stacks.clear()
+        assert trap(p, v, 0, 512) == want
+        assert stacks == ({24} if fast else {8, 24})
+    for p in (0x388, 0x389):
+        poll(p, 0xfedcba99, 0xfedcba00, True)
+    for p in (0x38a, 0x38b, 0x228):
+        poll(p, 0x123456fe, 0x12345600, False)
+    for bank in ('RM','PM'):
+        def wr(i,v):
+            r.io(bank,0x228,i)
+            r.io(bank,0x229,v)
+        wr(2,255)
+        wr(3,255)
+        for ctl in (0x61,0x62,0x63):
+            wr(4,ctl)
+            for p in (0x388,0x389):
+                poll(p,0xabcdefab,0xabcdef00,False)
+            wr(4,0x80)
+            poll(0x388,0x1200,0x1200,False)
+            wr(4,0x60)
+            poll(0x389,0x120f,0x1200,True)
+    print('PASS idle stackless reads, both timers, running reset, aliases, IF and replacement handlers')
+    print('PASS HDPMI callback, separate SS, IF, far return, aliases, handlers, latched status')
+
+
 def quality(path):
-    r = Driver(path).boot(0)
+    from tsr_audio import Audio
+    r = Audio(path)
     r.change(FMQ=1)
     assert r.get('OPL3EMU_Half')==1
     r.change(OPL=1)
@@ -443,6 +575,77 @@ def guards(path):
     print('PASS null chip and zero timer period guards')
 
 
+def stopped_status(path):
+    # Make the exact deadline reproducible, even when the low TSC word wraps.
+    r = Driver(path).boot(1)
+    now, clocks = 0xfffffff0, 0
+
+    def clock(u, addr, size, _):
+        nonlocal clocks
+        if size == 2 and u.mem_read(addr, 2) == b'\x0f\x31':
+            clocks += 1
+            u.reg_write(AX, now & 0xffffffff)
+            u.reg_write(DX, now >> 32)
+            u.reg_write(IP, addr + size)
+
+    def send(index, value):
+        r.io('PM', 0x388, index)
+        r.io('PM', 0x389, value)
+
+    def check(status, running):
+        assert r.io('RM', 0x388) == status
+        assert r.rm.reg_read(IP) != r.callback
+        before = clocks
+        assert r.call('OPL3EMU_PrimaryRead', 0x123456ab) == 0x12345600 | status
+        for p in (0x388, 0x389, 0x38a, 0x38b, 0x220, 0x228):
+            assert r.io('PM', p) == status
+        assert clocks - before == (7 if running else 0)
+
+    r.u.hook_add(UC_HOOK_CODE, clock)
+    r.rm.hook_add(UC_HOOK_CODE, clock)
+    check(0, False)
+    for timer, period, flag in ((0, 40000, 0x40), (1, 160000, 0x20)):
+        send(2 + timer, 255)
+        for mask in (0, flag):
+            send(4, mask | (1 << timer))
+            now += period - 1
+            check(0, True)
+            now += 1
+            expected = 0 if mask else 0x80 | flag
+            check(expected, True)
+            send(4, 0)
+            now += 2**32
+            check(expected, False)
+            send(4, 0x80)
+            check(0, False)
+    send(4, 3)
+    now += 160000
+    check(0xe0, True)
+    send(4, 0)
+    check(0xe0, False)
+    send(4, 0x20)
+    check(0xc0, False)
+    send(4, 0x60)
+    check(0, False)
+    for mode, base in (('RM', 0x220), ('PM', 0x228), ('RM', 0x388)):
+        def control(value):
+            r.io(mode, base, 4)
+            r.io(mode, base+1, value)
+        control(3)
+        now += 40000
+        check(0xc0, True)
+        control(0x80)
+        check(0, True)
+        now += 120000
+        check(0xe0, True)
+        control(0x41)
+        check(0xa0, True)
+        control(0x60)
+        check(0, False)
+    print('PASS RM deadlines, cross-mode aliases, reset while running and both flags')
+    print('PASS stopped OPL timers, latched flags, masked deadlines and PM status reads')
+
+
 if __name__=='__main__':
     if not __debug__ or len(sys.argv) not in (2,3):
         raise SystemExit('python3 opl_runtime.py BUILD [V1_BUILD]')
@@ -451,9 +654,11 @@ if __name__=='__main__':
     for on in (0,1):
         cycle(path,on)
     pm_dispatch(path)
+    pm_wrapper(path)
     quality(path)
     failures(path)
     guards(path)
+    stopped_status(path)
     digest = pcm(path)
     print('OPL PCM SHA256',digest)
     if len(sys.argv)==3:

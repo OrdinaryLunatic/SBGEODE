@@ -11,14 +11,18 @@ extern "C"
 #if SBEMU_VMPU
 
 #define VMPU_DEF_SF2 "sbemusf.sf2"
+#define VMPU_POOL_SIZE 256
+#define VMPU_DEFAULT_VOICES 128
+#define VMPU_VALID_LIMIT(n) ((n) >= 32 && (n) <= VMPU_POOL_SIZE)
 
-//intialization route, called if option enabled.
+// Stream the file at startup. Only the TSR needs a preloaded linear buffer.
 BOOL VMPU_Init(int baseaddr, int* voices, int freq, const char* sf2);
-
-//for TSR with pre-loaded memory
-//don't change VMPU_Init to pre-loaded memory because streaming take less memory,
-//but a full pre-load may fail if the SF is too large.
-BOOL VMPU_Reset(int baseaddr, int* voices, int freq, const char* sf2, uint32_t sf2_linear_mem, int bytes);
+struct tsf;
+struct tsf *VMPU_PrepareBank(uint32_t sf2_linear_mem, int bytes);
+void VMPU_CancelBank(struct tsf *bank);
+BOOL VMPU_Reset(int baseaddr, int voices, int freq, struct tsf *bank);
+void VMPU_Disable(BOOL discard_bank);
+BOOL VMPU_HasBank(void);
 
 BOOL VMPU_IsActive();
 void VMPU_SetIsrShare(int sixteenths);

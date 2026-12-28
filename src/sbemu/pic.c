@@ -90,7 +90,7 @@ void PIC_RemapSlave(uint8_t vector)
     STIL();
 }
 
-void PIC_MaskIRQ(uint8_t irq)
+BOOL PIC_MaskIRQ(uint8_t irq)
 {
     uint16_t port = PIC_DATA1;
     if(irq >= 8)
@@ -99,8 +99,10 @@ void PIC_MaskIRQ(uint8_t irq)
         irq = (uint8_t)(irq - 8);
     }
     CLIS();
-    outp(port, (uint8_t)(inp(port)|(1<<irq)));
+    uint8_t old = inp(port);
+    outp(port, (uint8_t)(old|(1<<irq)));
     STIL();
+    return (old & (1<<irq)) != 0;
 }
 
 void PIC_UnmaskIRQ(uint8_t irq)

@@ -86,6 +86,38 @@ static uint32_t __attribute__((noinline)) HDPMIPT_TrapHandler()
 
 static void __attribute__((naked)) HDPMIPT_TrapHandlerWrapper()
 {
+    // No push, call or stack change before the far return. Only the two
+    // standard software handlers support the idle primary status read.
+    // Keep the full port, direction and currently registered slot checks.
+    extern uint32_t MAIN_OPL3_388(uint32_t, uint32_t, uint32_t);
+    extern uint32_t MAIN_OPL3_389(uint32_t, uint32_t, uint32_t);
+    extern const uint8_t *OPL3EMU_PMIdleStatus;
+    asm volatile(
+    "testl %%ecx, %%ecx \n\t"
+    "jnz 9f \n\t"
+    "cmpl $0x388, %%edx \n\t"
+    "jne 7f \n\t"
+    "cmpl $%c3, %1 \n\t"
+    "jne 9f \n\t"
+    "jmp 8f \n\t"
+    "7: cmpl $0x389, %%edx \n\t"
+    "jne 9f \n\t"
+    "cmpl $%c4, %2 \n\t"
+    "jne 9f \n\t"
+    "8: movl %5, %%ecx \n\t"
+    "testl %%ecx, %%ecx \n\t"
+    "jz 9f \n\t"
+    "orl $%c6, %0 \n\t"
+    "movb (%%ecx), %%al \n\t"
+    "xorl %%ecx, %%ecx \n\t"
+    "lret \n\t"
+    "9:"
+    : "+m"(QEMM_TrapFlags)
+    : "m"(HDPMIPT_OPL[0]), "m"(HDPMIPT_OPL[1]),
+      "i"(MAIN_OPL3_388), "i"(MAIN_OPL3_389), "m"(OPL3EMU_PMIdleStatus),
+      "i"(QEMM_TF_PM)
+    : "eax", "ecx", "cc", "memory");
+
     //switch to local stack from trapped client's stack
     #if HDPMIPT_SWITCH_STACK
     asm(
@@ -99,7 +131,32 @@ static void __attribute__((naked)) HDPMIPT_TrapHandlerWrapper()
     );
     #endif
 
-    HDPMIPT_TrapHandler();
+    // HDPMI already supplies the three cdecl arguments in registers.
+    // On the private stack, call the current OPL slot directly. Keep the
+    // same stack alignment and preserve EAX if no handler owns the port.
+    asm volatile(
+    "cmpl $%c2, %%edx \n\t"
+    "jb 1f \n\t"
+    "cmpl $%c3, %%edx \n\t"
+    "ja 1f \n\t"
+    "orl $%c4, %0 \n\t"
+    "subl $4, %%esp \n\t"
+    "pushl %%ecx \n\t"
+    "movl %1-%c5(,%%edx,4), %%ecx \n\t"
+    "pushl %%eax \n\t"
+    "pushl %%edx \n\t"
+    "testl %%ecx, %%ecx \n\t"
+    "jz 3f \n\t"
+    "call *%%ecx \n\t"
+    "3: addl $16, %%esp \n\t"
+    "jmp 2f \n\t"
+    "1: call %c6 \n\t"
+    "2:"
+    : "+m"(QEMM_TrapFlags)
+    : "m"(HDPMIPT_OPL), "i"(HDPMIPT_OPL_BASE),
+      "i"(HDPMIPT_OPL_BASE + countof(HDPMIPT_OPL) - 1), "i"(QEMM_TF_PM),
+      "i"(HDPMIPT_OPL_BASE * sizeof(HDPMIPT_OPL[0])), "i"(HDPMIPT_TrapHandler)
+    : "eax", "edx", "ecx", "cc", "memory");
 
     #if HDPMIPT_SWITCH_STACK
     asm("lss %0, %%esp" : :"m"(HDPMIPT_OldESP[0]) ); //restore stack
@@ -431,23 +488,17 @@ BOOL HDPMIPT_LockIRQRouting(BOOL locked)
             return FALSE;
     }
 
-    locked = locked ? 1 : 0;
-
-    BOOL result = 0;
-    asm(
-    "movl $0x0E, %%eax \n\t" //function no.
+    uint8_t ok;
+    asm volatile(
+    "movl $0x0E, %%eax \n\t"
     "movzxb %2, %%ecx \n\t"
     "lcall *%1 \n\t"
-    "jc 1f \n\t"  
-    "movb $1, %0 \n\t "
-    "jmp 2f \n\t"
-    "1: movb $0, %0 \n\t"
-    "2: \n\t"
-    :"=m"(result)
+    "setnc %0"
+    :"=qm"(ok)
     :"m"(HDPMIPT_Entry),"m"(locked)
-    :"eax","ecx"
+    :"eax","ecx","cc","memory"
     );
-    return result;
+    return ok;
 }
 
 BOOL HDPMIPT_GetInterrupContext(INTCONTEXT* context)

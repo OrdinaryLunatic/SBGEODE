@@ -394,6 +394,53 @@ static void GEODE_start(struct mpxplay_audioout_info_s *aui)
  outb(card->iobase+GEODE_BM0_CMD,GEODE_BM_ENABLE);
 }
 
+/* A resident restart must reuse the installed IRQ, DMA allocation and PRDs.
+   AU_start sets PLAYING even when the device ignores the command. */
+int GEODE_restart_ready(struct mpxplay_audioout_info_s *aui)
+{
+ geode_card_s *card=aui->card_private_data;
+ if(!card || !card->dm || !card->prd || !card->pcm_buffer || !card->pcm_capacity ||
+    card->pcm_buffer!=aui->card_DMABUFF || card->irq!=aui->card_irq)
+  return 0;
+ uint32_t status=inl(card->iobase+GEODE_ACC_STATUS);
+ return status!=0xffffffffUL && (status&GEODE_PRM_READY);
+}
+
+/* DSP IRQ detection runs inside a port trap. Only sample the aggregate
+   register. BM0_STATUS acknowledges/resumes the engine and belongs to
+   GEODE_irq alone. Keep the old PIT budget if no request arrives. */
+#ifdef __DJGPP__
+/* Keep detection code out of the latency-sensitive OPL and trap layout. */
+__attribute__((section(".text.sb"), optimize("Os", "omit-frame-pointer"), noinline, used, externally_visible))
+#endif
+int GEODE_wait_for_irq(struct mpxplay_audioout_info_s *aui)
+{
+ geode_card_s *card=aui->card_private_data;
+ unsigned int i;
+ if(!card || !card->bm0_running || !card->iobase)
+  return 0;
+ for(i=0;i<1000;i++){
+  uint16_t irq=inw(card->iobase+GEODE_ACC_IRQ_STATUS);
+  if(irq!=0xffff && (irq&GEODE_IRQ_BM0))
+   break;
+  pds_delay_10us(5);
+ }
+ return 1;
+}
+
+int GEODE_check_bm0(struct mpxplay_audioout_info_s *aui,int started)
+{
+ geode_card_s *card=aui->card_private_data;
+ unsigned int cmd=inb(card->iobase+GEODE_BM0_CMD);
+ if(!started && cmd!=0xff && (cmd&GEODE_BM_ENABLE)){
+  /* AU_stop may already have cleared PLAYING during a failed attempt. */
+  outb(card->iobase+GEODE_BM0_CMD,0);
+  inb(card->iobase+GEODE_BM0_STATUS);
+  cmd=inb(card->iobase+GEODE_BM0_CMD);
+ }
+ return cmd!=0xff && !!(cmd&GEODE_BM_ENABLE)==started && card->bm0_running==started;
+}
+
 static long GEODE_getbufpos(struct mpxplay_audioout_info_s *aui)
 {
  geode_card_s *card=aui->card_private_data;

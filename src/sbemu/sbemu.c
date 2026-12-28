@@ -22,16 +22,15 @@ typedef struct
 #define SBEMU_RESET_END 1
 #define SBEMU_RESET_POLL 2
 
-/* Geode: the point of the delay is that a sound card interrupt is pending when the trapped port write returns, so
-   the virtual IRQ reaches the program before it checks (interrupts are not served during the trap). That needs one
-   or two card periods, not a count of loop iterations: 0xFFFFFFF iterations took 5.4 s per F2h on a 500 MHz Geode
-   (evidence/sb-compat-latency-20261015.txt). 50 ms by the PIT covers card periods up to about 40 ms. */
-extern void pds_delay_10us(unsigned int ticks);
-#define SBEMU_DELAY_FOR_IRQ pds_delay_10us(5000)
+/* Keep the IRQ pending on return from detection commands. Delivery stays
+   in the audio ISR, with the original guest context and PIC handling. */
+extern void MAIN_WaitForCardIRQ(unsigned ticks);
+#define SBEMU_DELAY_FOR_IRQ MAIN_WaitForCardIRQ(5000)
 
 SBEMU_EXTFUNS* SBEMU_ExtFuns;
 static int SBEMU_ResetState = SBEMU_RESET_END;
 static int SBEMU_Started = 0;
+static int SBEMU_Paused;
 static int SBEMU_IRQ = 5;
 static int SBEMU_DMA = 1;
 static int SBEMU_HDMA = 5;
@@ -39,6 +38,8 @@ static int SBEMU_DACSpeaker = 0;
 static int SBEMU_Bits = 8;
 static int SBEMU_Signed = 0;      //Geode: SB16 mode byte bit 4 (8-bit data are unsigned and 16-bit signed otherwise)
 static int SBEMU_Cmd16 = 0;       //Geode: the SB16 command was Bxh (16-bit) rather than Cxh (8-bit)
+static int SBEMU_CmdAuto;
+static uint8_t SBEMU_LengthLow;   // pending command, never the active block
 static int SBEMU_PendingByte = -1; //Geode: answer of a command SBEMU does not otherwise implement (D8h ...)
 static uint32_t SBEMU_UnknownCmds = 0; //Geode: commands skipped by the table below (telemetry)
 
@@ -74,7 +75,10 @@ static int SBEMU_CommandPending(int cmd)
     return 0;
 }
 static int SBEMU_SampleRate = 22050;
+static uint8_t SBEMU_RateHigh;
 static int SBEMU_Samples = 0;
+// D9h/DAh finish the current block. Keep it resumable until reset or new DMA.
+enum { SBEMU_AUTO_EXIT = 2 };
 static int SBEMU_Auto = 0;
 static int SBEMU_HighSpeed = 0;
 static int SBEMU_DSPCMD = SBEMU_DSPCMD_INVALID;
@@ -83,9 +87,9 @@ static int SBEMU_DSPDATA_Subindex = 0;
 static int SBEMU_TriggerIRQ = 0;
 static int SBEMU_Pos = 0;
 static int SBEMU_DetectionCounter = 0;
-static int SBEMU_DirectCount = 0;
 static int SBEMU_FixTC = 0;
-static uint8_t SBEMU_IRQMap[4] = {2,5,7,10};
+// SB16 mixer 80h, bits 0..2. The AT maps the old IRQ 2 input to IRQ 9.
+static const uint8_t SBEMU_IRQMap[] = {9, 5, 7};
 static uint8_t SBEMU_MixerRegIndex = 0;
 static uint8_t SBEMU_idbyte;
 static uint8_t SBEMU_WS;
@@ -109,15 +113,60 @@ static uint8_t SBEMU_Copyright[] = "COPYRIGHT (C) CREATIVE TECHNOLOGY LTD, 1992.
 static uint8_t SBEMU_MixerRegs[256];
 #define SBEMU_DIRECT_BUFFER_SIZE 1024
 static uint8_t SBEMU_DirectBuffer[SBEMU_DIRECT_BUFFER_SIZE];
+static unsigned SBEMU_DirectCount;
 
-static int SBEMU_Indexof(uint8_t* array, int count, uint8_t  val)
+// DMA may delay the drain for many periods. Keep the first batch in order.
+static void SBEMU_WriteDirect(uint8_t value)
 {
-    for(int i = 0; i < count; ++i)
+    if(SBEMU_DirectCount < sizeof(SBEMU_DirectBuffer))
+        SBEMU_DirectBuffer[SBEMU_DirectCount++] = value;
+}
+
+// Capacity is in samples, including space for the in-place 8 to 16 bit conversion.
+int SBEMU_DrainDirect(int16_t* dst, unsigned capacity)
+{
+    unsigned n = SBEMU_DirectCount;
+    if(n < 3 || n > capacity || n > sizeof(SBEMU_DirectBuffer))
+        return 0;
+    memcpy(dst, SBEMU_DirectBuffer, n);
+    SBEMU_DirectCount = 0;
+    return n;
+}
+
+// Preserve the mono samples before gains or synthesis. Only a short
+// hardware write needs storage, and the oldest audio always goes first.
+static int16_t SBEMU_DirectTail[SBEMU_DIRECT_TAIL_MAX];
+static int SBEMU_DirectLeft;
+
+int SBEMU_TakeDirectTail(int16_t* dst, int space)
+{
+    int n = SBEMU_DirectLeft;
+    if(!n || space <= 0)
+        return 0;
+    if(n > space)
+        n = space;
+    memcpy(dst, SBEMU_DirectTail, n * sizeof(*dst));
+    SBEMU_DirectLeft -= n;
+    if(SBEMU_DirectLeft)
+        memmove(SBEMU_DirectTail, SBEMU_DirectTail+n, SBEMU_DirectLeft * sizeof(*dst));
+    return n;
+}
+
+void SBEMU_KeepDirectTail(const int16_t* src, int frames)
+{
+    if(frames > 0 && frames <= SBEMU_DIRECT_TAIL_MAX)
     {
-        if(array[i] == val)
-            return i;
+        memcpy(SBEMU_DirectTail, src, frames * sizeof(*src));
+        SBEMU_DirectLeft = frames;
     }
-    return -1;
+}
+
+static uint8_t SBEMU_IRQMask(int irq)
+{
+    for(unsigned int i = 0; i < countof(SBEMU_IRQMap); ++i)
+        if(SBEMU_IRQMap[i] == irq)
+            return 1u << i;
+    return 0;
 }
 
 static void SBMEU_UpdateTCSampleRate()
@@ -175,7 +224,7 @@ void SBEMU_Mixer_Write(uint16_t port, uint8_t value)
     if(SBEMU_MixerRegIndex == SBEMU_MIXERREG_RESET)
     {
         //special IRQ&DMA regs
-        SBEMU_MixerRegs[SBEMU_MIXERREG_INT_SETUP] = 1<<SBEMU_Indexof(SBEMU_IRQMap,countof(SBEMU_IRQMap),SBEMU_IRQ);
+        SBEMU_MixerRegs[SBEMU_MIXERREG_INT_SETUP] = SBEMU_IRQMask(SBEMU_IRQ);
         SBEMU_MixerRegs[SBEMU_MIXERREG_DMA_SETUP] = ((1<<SBEMU_DMA)|(SBEMU_HDMA?(1<<SBEMU_HDMA):0))&0xEB;
         SBEMU_MixerRegs[SBEMU_MIXERREG_MODEFILTER] = 0xFD; //mask out stereo
 
@@ -288,6 +337,7 @@ void SBEMU_DSP_Reset(uint16_t port, uint8_t value)
         SBEMU_DSPCMD_Subindex = 0;
         SBEMU_DSPDATA_Subindex = 0;
         SBEMU_Started = 0;
+        SBEMU_Paused = 0;
         SBEMU_Samples = 0;
         SBEMU_Auto = 0;
         SBEMU_Bits = 8;
@@ -296,6 +346,7 @@ void SBEMU_DSP_Reset(uint16_t port, uint8_t value)
         SBEMU_TriggerIRQ = 0;
         SBEMU_DetectionCounter = 0;
         SBEMU_DirectCount = 0;
+        SBEMU_DirectLeft = 0;
         SBEMU_DACSpeaker = 0;
         SBEMU_DirectBuffer[0] = 0;
         SBEMU_PendingByte = -1;
@@ -311,12 +362,13 @@ void SBEMU_DSP_Reset(uint16_t port, uint8_t value)
         SBEMU_ResetState = SBEMU_RESET_POLL;
 }
 
-void SBEMU_DSP_Write(uint16_t port, uint8_t value)
+int SBEMU_DSP_Write(uint16_t port, uint8_t value)
 {
     _LOG("SBEMU: DSP write %02x, original: %02x\n", value, SBEMU_DSPCMD);
     if(SBEMU_HighSpeed) //highspeed won't accept further commands, need reset
-        return;
+        return FALSE;
     int OldStarted = SBEMU_Started;
+    int replacing = SBEMU_Paused;
     if(SBEMU_DSPCMD == -1)
     {
         SBEMU_DSPCMD = value;
@@ -364,17 +416,25 @@ void SBEMU_DSP_Write(uint16_t port, uint8_t value)
                 break;
             case SBEMU_CMD_HALT_DMA:
             case SBEMU_CMD_CONTINUE_DMA:
-            case SBEMU_CMD_CONTINUE_AUTO:
-            {
-                SBEMU_Started = SBEMU_DSPCMD == SBEMU_CMD_CONTINUE_DMA || SBEMU_DSPCMD == SBEMU_CMD_CONTINUE_AUTO;
-                SBEMU_DSPCMD = SBEMU_DSPCMD_INVALID;
-            }
-            break;
             case SBEMU_CMD_CONTINUE_DMA16:
             case SBEMU_CMD_HALT_DMA16:
             {
-                SBEMU_Started = SBEMU_DSPCMD == SBEMU_CMD_CONTINUE_DMA16;
-                SBEMU_DSPCMD = SBEMU_DSPCMD_INVALID; 
+                // ADPCM uses the 8-bit DMA controller. Continue only a halted block.
+                int high = value == SBEMU_CMD_HALT_DMA16 || value == SBEMU_CMD_CONTINUE_DMA16;
+                if(high == (SBEMU_Bits == 16))
+                {
+                    if(value == SBEMU_CMD_HALT_DMA || value == SBEMU_CMD_HALT_DMA16)
+                    {
+                        if(SBEMU_Started) SBEMU_Paused = TRUE;
+                        SBEMU_Started = FALSE;
+                    }
+                    else if(SBEMU_Paused)
+                    {
+                        replacing = FALSE;
+                        SBEMU_Started = TRUE; // common start path clears Paused
+                    }
+                }
+                SBEMU_DSPCMD = SBEMU_DSPCMD_INVALID;
             }
             break;
             case SBEMU_CMD_8BIT_OUT_AUTO_HS:
@@ -410,8 +470,19 @@ void SBEMU_DSP_Write(uint16_t port, uint8_t value)
             case SBEMU_CMD_EXIT_16BIT_AUTO:
             case SBEMU_CMD_EXIT_8BIT_AUTO:
             {
-                if(SBEMU_Auto) //Geode: the DSP ends the current block and raises its IRQ (main.c stops a non-auto block)
-                    SBEMU_Auto = FALSE;
+                if(SBEMU_Auto == TRUE && (SBEMU_Bits == 16) == (value == SBEMU_CMD_EXIT_16BIT_AUTO))
+                    SBEMU_Auto = SBEMU_AUTO_EXIT;
+                SBEMU_DSPCMD = SBEMU_DSPCMD_INVALID;
+            }
+            break;
+            case SBEMU_CMD_CONTINUE_AUTO:
+            case SBEMU_CMD_CONTINUE_AUTO16:
+            {
+                // Cubic Player also sends these during normal playback.
+                // Never restart an unrelated, halted or single-cycle transfer.
+                if(SBEMU_Auto == SBEMU_AUTO_EXIT && !SBEMU_Paused &&
+                   SBEMU_Bits == (value == SBEMU_CMD_CONTINUE_AUTO16 ? 16 : 8))
+                    SBEMU_Auto = SBEMU_Started = TRUE;
                 SBEMU_DSPCMD = SBEMU_DSPCMD_INVALID;
             }
             break;
@@ -464,12 +535,13 @@ void SBEMU_DSP_Write(uint16_t port, uint8_t value)
             case SBEMU_CMD_SET_SIZE: //used for auto command
             case SBEMU_CMD_8BIT_OUT_1:
             {
-              if(SBEMU_DSPCMD_Subindex++ == 0)
-                    SBEMU_Samples = value;
+                if(SBEMU_DSPCMD_Subindex++ == 0)
+                    SBEMU_LengthLow = value;
                 else
                 {
-                    SBEMU_Samples |= value<<8;
+                    SBEMU_Samples = SBEMU_LengthLow | (value<<8);
                     SBEMU_Started = SBEMU_DSPCMD==SBEMU_CMD_8BIT_OUT_1; //start transfer
+                    SBEMU_Paused = FALSE; // 48h also replaces the previous block size
                     SBEMU_HighSpeed = FALSE;
                     SBEMU_Auto = FALSE;
                     if(SBEMU_Started)
@@ -489,10 +561,10 @@ void SBEMU_DSP_Write(uint16_t port, uint8_t value)
             case SBEMU_CMD_4BIT_OUT_1_NREF:
             {
                 if(SBEMU_DSPCMD_Subindex++ == 0)
-                    SBEMU_Samples = value;
+                    SBEMU_LengthLow = value;
                 else
                 {
-                    SBEMU_Samples |= value<<8;
+                    SBEMU_Samples = SBEMU_LengthLow | (value<<8);
                     SBEMU_Auto = FALSE;
                     SBEMU_ADPCM.useRef = (SBEMU_DSPCMD==SBEMU_CMD_2BIT_OUT_1 || SBEMU_DSPCMD==SBEMU_CMD_3BIT_OUT_1 || SBEMU_DSPCMD==SBEMU_CMD_4BIT_OUT_1);
                     if(SBEMU_ADPCM.useRef)
@@ -510,11 +582,11 @@ void SBEMU_DSP_Write(uint16_t port, uint8_t value)
             case SBEMU_CMD_SET_SAMPLERATE: //command start: sample rate, next command: mode
             {
                 if(SBEMU_DSPCMD_Subindex++ == 0)
-                    SBEMU_SampleRate = value<<8;
-                else
+                    SBEMU_RateHigh = value;
+                else if(SBEMU_RateHigh || value)
                 {
-                    SBEMU_SampleRate &= ~0xFF;
-                    SBEMU_SampleRate |= value;
+                    // Keep the previous clock until a complete nonzero rate arrives.
+                    SBEMU_SampleRate = (SBEMU_RateHigh << 8) | value;
                     SBEMU_UseTimeConst = 0;
                 }
             }
@@ -526,10 +598,10 @@ void SBEMU_DSP_Write(uint16_t port, uint8_t value)
             case SBEMU_CMD_8OR16_16_OUT_AUTO:
             case SBEMU_CMD_8OR16_16_OUT_AUTO_NOFIFO:
             {
-                SBEMU_Auto = (SBEMU_DSPCMD==SBEMU_CMD_8OR16_8_OUT_AUTO || SBEMU_DSPCMD==SBEMU_CMD_8OR16_16_OUT_AUTO ||
+                SBEMU_CmdAuto = (SBEMU_DSPCMD==SBEMU_CMD_8OR16_8_OUT_AUTO || SBEMU_DSPCMD==SBEMU_CMD_8OR16_16_OUT_AUTO ||
                     SBEMU_DSPCMD==SBEMU_CMD_8OR16_8_OUT_AUTO_NOFIFO || SBEMU_DSPCMD==SBEMU_CMD_8OR16_16_OUT_AUTO_NOFIFO);
                 SBEMU_Cmd16 = (SBEMU_DSPCMD & 0xF0) == 0xB0; //Geode: the command sets the sample size
-                SBEMU_DSPCMD = value; //set next command: mode
+                SBEMU_DSPCMD = value & 0x30; // only sign and stereo are mode bits
                 SBEMU_DSPCMD_Subindex = 0;
             }
             break;
@@ -539,10 +611,11 @@ void SBEMU_DSP_Write(uint16_t port, uint8_t value)
             case SBEMU_CMD_MODE_PCM16_STEREO:
             {
                 if(SBEMU_DSPCMD_Subindex++ == 0)
-                    SBEMU_Samples = value;
+                    SBEMU_LengthLow = value;
                 else
                 {
-                    SBEMU_Samples |= value<<8;
+                    SBEMU_Samples = SBEMU_LengthLow | (value<<8);
+                    SBEMU_Auto = SBEMU_CmdAuto;
                     //Geode: size from the command (Bxh/Cxh), sign from bit 4 of the mode byte (it is not a size bit)
                     SBEMU_Bits = SBEMU_Cmd16 ? 16 : 8;
                     SBEMU_Signed = (SBEMU_DSPCMD & 0x10) != 0;
@@ -560,7 +633,7 @@ void SBEMU_DSP_Write(uint16_t port, uint8_t value)
             break;
             case SBEMU_DSPCMD_DIRECT:
             {
-                SBEMU_DirectBuffer[(SBEMU_DirectCount++)%SBEMU_DIRECT_BUFFER_SIZE] = value;
+                SBEMU_WriteDirect(value);
                 SBEMU_DSPCMD_Subindex = 2;
             }
             break;
@@ -595,6 +668,7 @@ void SBEMU_DSP_Write(uint16_t port, uint8_t value)
     }
     if(SBEMU_Started && !OldStarted)//handle driver detection
     {
+        SBEMU_Paused = FALSE;
         /*if(SBEMU_StartCB)
         {
             CLIS();
@@ -609,6 +683,8 @@ void SBEMU_DSP_Write(uint16_t port, uint8_t value)
             SBEMU_DELAY_FOR_IRQ; //hack: add CPU delay so that sound interrupt raises virtual IRQ when games handler is installed (timing issue)
         }
     }
+    // Only a fully decoded replacement (including 48h) ends the old stream.
+    return replacing && !SBEMU_Paused;
 }
 
 uint8_t SBEMU_DSP_Read(uint16_t port)
@@ -691,6 +767,8 @@ uint8_t SBEMU_DSP_INT16ACK(uint16_t port)
 
 void SBEMU_Init(int irq, int dma, int hdma, int DSPVer, int FixTC, SBEMU_EXTFUNS* extfuns)
 {
+    if(SBEMU_Auto == SBEMU_AUTO_EXIT)
+        SBEMU_Auto = FALSE;
     SBEMU_IRQ = irq;
     SBEMU_DMA = dma;
     SBEMU_HDMA = hdma;
@@ -706,10 +784,11 @@ void SBEMU_Init(int irq, int dma, int hdma, int DSPVer, int FixTC, SBEMU_EXTFUNS
 
 uint8_t SBEMU_GetIRQ()
 {
-    if(SBEMU_MixerRegs[SBEMU_MIXERREG_INT_SETUP] == 0)
+    uint8_t mask = SBEMU_MixerRegs[SBEMU_MIXERREG_INT_SETUP];
+    if(!mask || (mask & (mask - 1)))
         return 0xFF;
-    int bit = BSF(SBEMU_MixerRegs[SBEMU_MIXERREG_INT_SETUP]);
-    if(bit >= 4)
+    unsigned int bit = BSF(mask);
+    if(bit >= countof(SBEMU_IRQMap))
         return 0xFF;
     return SBEMU_IRQMap[bit];
 }
@@ -724,10 +803,10 @@ uint8_t SBEMU_GetDMA()
 
 uint8_t SBEMU_GetHDMA()
 {
-    if(SBEMU_MixerRegs[SBEMU_MIXERREG_DMA_SETUP] == 0)
-        return 0xFF;
-    int bit = BSF(SBEMU_MixerRegs[SBEMU_MIXERREG_DMA_SETUP]>>4) + 4;
-    return bit;
+    // A shared 8-bit channel has no high bit in mixer register 81h.
+    // BSF has no defined result for a zero operand.
+    uint8_t high = SBEMU_MixerRegs[SBEMU_MIXERREG_DMA_SETUP] & 0xE0;
+    return high ? BSF(high) : SBEMU_GetDMA();
 }
 
 int SBEMU_HasStarted()
@@ -735,9 +814,21 @@ int SBEMU_HasStarted()
     return SBEMU_Started;
 }
 
+int SBEMU_IsPaused(void)
+{
+    return SBEMU_Paused;
+}
+
+int SBEMU_PCMInUse(void)
+{
+    // A halted DMA block is resumable. Direct DAC batches drain at three bytes.
+    return SBEMU_Started || SBEMU_Paused || SBEMU_DirectCount >= 3 || SBEMU_DirectLeft;
+}
+
 void SBEMU_Stop()
 {
     SBEMU_Started = FALSE;
+    SBEMU_Paused = FALSE;
     SBEMU_HighSpeed = FALSE;
     SBEMU_Pos = 0;
 }
@@ -769,7 +860,7 @@ int SBEMU_GetSampleBytes()
 
 int SBEMU_GetAuto()
 {
-    return SBEMU_Auto;
+    return SBEMU_Auto == TRUE;
 }
 
 int SBEMU_GetPos()
@@ -845,27 +936,6 @@ int SBEMU_DecodeADPCM(uint8_t* adpcm, int bytes)
     memcpy(adpcm, pcm, outcount);
     return outcount;
 }
-
-int SBEMU_GetDirectCount()
-{
-    return SBEMU_DirectCount;
-}
-
-void SBEMU_ResetDirect()
-{
-#if 1
-    SBEMU_DirectCount = 0;
-#else
-    //SBEMU_DirectBuffer[0] = SBEMU_DirectCount > 1 ? SBEMU_DirectBuffer[SBEMU_DirectCount-1] : 0; //leave one sample for next interpolation
-    //SBEMU_DirectCount = 1;
-#endif
-}
-
-const uint8_t* SBEMU_GetDirectPCM8()
-{
-    return SBEMU_DirectBuffer;
-}
-
 
 int SBEMU_GetDetectionCounter()
 {

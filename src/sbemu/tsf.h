@@ -1866,6 +1866,10 @@ TSFDEF int tsf_note_on(tsf* f, int preset_index, int key, float vel)
 	if (preset_index < 0 || preset_index >= f->presetNum) return 1;
 	if (vel <= 0.0f) { tsf_note_off(f, preset_index, key); return 1; }
 
+#ifdef TSF_RESERVE_NOTE
+	// Give a fixed-pool host a chance to reserve the entire layered note.
+	if (f->maxVoiceNum && !TSF_RESERVE_NOTE(f, preset_index, key, midiVelocity)) return 1;
+#endif
 	// Play all matching regions.
 	voicePlayIndex = f->voicePlayIndex++;
 	for (region = f->presets[preset_index].regions, regionEnd = region + f->presets[preset_index].regionNum; region != regionEnd; region++)

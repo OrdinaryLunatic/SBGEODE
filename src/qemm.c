@@ -12,7 +12,13 @@
 #include <dpmi/dbgutil.h>
 #include <untrapio.h>
 
-#define HANDLE_IN_388H_DIRECTLY 1
+// CS:0 callback, +4 status and pending bits, +8/+16 first deadlines.
+#define QEMM_RM_ENTRY 24
+#define QEMM_HW_FM 4
+
+// Bits 16..23 store the previous QPI state. A released entry is kept
+// for recovery but must neither dispatch nor release the port again.
+#define QEMM_RELEASED 0x80000000UL
 
 int QEMM_TrapFlags;
 
@@ -57,55 +63,83 @@ void QEMM_ReleaseIOPortTrap(void)
     QEMM_DOSMEM = 0;
 }
 
-// The 16-bit fast path keeps its own index and timer control bytes.
-void QEMM_ResetOPL(void)
+// Keep the snapshot even while only PM traps exist. The wrapper latches
+// the first unmasked overflow independently. The emulator owns the phase
+// and catches up before processing the next control write on any port.
+static uint8_t QEMM_OPLState;
+static uint64_t QEMM_OPLDeadline[2];
+
+static void QEMM_PublishOPL(void)
 {
-    if(QEMM_DOSMEM)
-        DPMI_StoreW(DPMI_SEGOFF2L(QEMM_DOSMEM, 4), 0);
+    if(!QEMM_DOSMEM)
+        return;
+    if(QEMM_OPLState & 3)
+        DPMI_LMemcpy(DPMI_SEGOFF2L(QEMM_DOSMEM, 8), DPMI_PTR2L(QEMM_OPLDeadline), 16);
+    DPMI_StoreW(DPMI_SEGOFF2L(QEMM_DOSMEM, 4), QEMM_OPLState);
+}
+
+void QEMM_ResetOPL(BOOL hardware)
+{
+    QEMM_OPLState = hardware ? QEMM_HW_FM : 0;
+    QEMM_PublishOPL();
+}
+
+void QEMM_SetOPLTimers(uint8_t status, uint8_t pending, const uint64_t *deadline)
+{
+    if(QEMM_OPLState & QEMM_HW_FM)
+        return;
+    QEMM_OPLState = status | pending;
+    if(pending)
+        memcpy(QEMM_OPLDeadline, deadline, sizeof(QEMM_OPLDeadline));
+    QEMM_PublishOPL();
 }
 
 static void __NAKED QEMM_RM_Wrapper()
-{//al=data,cl=out,dx=port
+{// al=data, cl=out, dx=port. Return CF clear for a local IN.
     _ASM_BEGIN16
-        //_ASM(pushf)
-        //_ASM(cli)
-#if HANDLE_IN_388H_DIRECTLY
         _ASM(cmp dx, 0x388)
-        _ASM(je next)
-        _ASM(cmp dx, 0x389)
         _ASM(jne normal)
         _ASM(test cl, cl)
-        _ASM(jnz OUT389H)
-        _ASM(jmp normal) //in 389h
-    _ASM(next:)
-        _ASM(test cl, cl)
-        _ASM(jnz OUT388H)
-        _ASM(mov al, cs:[5]) //in 388h
-        _ASM(and al, 0x03)
-        _ASM(test al, 0x01)
-        _ASM(jz nexttimer)
-        _ASM(mov al, 0xC0)
-        _ASM(jmp ret)
-    _ASMLBL(nexttimer:)
-        _ASM(test al, 0x02)
-        _ASM(jz ret0)
-        _ASM(mov al, 0xA0)
-        _ASM(jmp ret)
-    _ASMLBL(ret0:)
-        _ASM(xor al,al)
-        _ASM(jmp ret)
-    _ASMLBL(OUT389H:)
-        _ASM(cmp byte ptr cs:[4], 4) //timer reg?
-        _ASM(jne normal)
-        _ASM(mov cs:[5], al)
-        _ASM(jmp normal)        
-    _ASMLBL(OUT388H:)
-        _ASM(mov cs:[4], al)
+        _ASM(jnz normal)
+        _ASM(test byte ptr cs:[4], 7)
+        _ASM(jnz pending)
+        _ASM(mov al, cs:[4])
+        _ASM(retf)
+    _ASMLBL(pending:)
+        _ASM(test byte ptr cs:[4], 4)
+        _ASM(jnz normal)
+        _ASM(push eax)
+        _ASM(push edx)
+        _ASM(rdtsc)
+        _ASM(test byte ptr cs:[4], 1)
+        _ASM(jz timer2)
+        _ASM(cmp edx, dword ptr cs:[12])
+        _ASM(jb timer2)
+        _ASM(ja latch1)
+        _ASM(cmp eax, dword ptr cs:[8])
+        _ASM(jb timer2)
+    _ASMLBL(latch1:)
+        _ASM(and byte ptr cs:[4], 0xFE)
+        _ASM(or byte ptr cs:[4], 0xC0)
+    _ASMLBL(timer2:)
+        _ASM(test byte ptr cs:[4], 2)
+        _ASM(jz done)
+        _ASM(cmp edx, dword ptr cs:[20])
+        _ASM(jb done)
+        _ASM(ja latch2)
+        _ASM(cmp eax, dword ptr cs:[16])
+        _ASM(jb done)
+    _ASMLBL(latch2:)
+        _ASM(and byte ptr cs:[4], 0xFD)
+        _ASM(or byte ptr cs:[4], 0xA0)
+    _ASMLBL(done:)
+        _ASM(pop edx)
+        _ASM(pop eax)
+        _ASM(mov al, cs:[4])
+        _ASM(and al, 0xE0)
+        _ASM(retf)
     _ASMLBL(normal:)
-#endif
         _ASM(call dword ptr cs:[0])
-    _ASMLBL(ret:)
-        //_ASM(popf)
         _ASM(retf)
     _ASM_END16
 }
@@ -126,7 +160,7 @@ static void QEMM_TrapHandler()
     {
         for(int i = 0; i < link->count; ++i)
         {
-            if((link->iodt[i].port&0xFFFF) == port)
+            if((link->iodt[i].port & (QEMM_RELEASED | 0xFFFF)) == port)
             {
                 QEMM_TrapHandlerREG.w.flags &= ~CPU_CFLAG;
                 //uint8_t val2 = link->iodt[i].handler(port, val, out);
@@ -228,16 +262,38 @@ static BOOL QEMM_PortCall(uint16_t function, uint16_t port, uint8_t* state)
     return TRUE;
 }
 
-static void QEMM_ClearNewPorts(const QEMM_IODT* ports, int count)
+// A different QPI client can trap a released port before deferred recovery.
+// Record its state just as on first installation, so teardown leaves it alone.
+static BOOL QEMM_AcquirePort(QEMM_IODT* item)
 {
-    for(int i = 0; i < count; ++i)
-        if(!(ports[i].port & 0xFFFF0000UL))
-            QEMM_PortCall(0x1A0A, (uint16_t)ports[i].port, NULL);
+    uint16_t port = (uint16_t)item->port;
+    uint8_t previous;
+    if(!QEMM_PortCall(0x1A08, port, &previous) ||
+       (!previous && !QEMM_PortCall(0x1A09, port, NULL)))
+        return FALSE;
+    item->port = port | ((uint32_t)previous << 16);
+    return TRUE;
+}
+
+static BOOL QEMM_RestoreIOPortTrap(QEMM_IOPT* iopt)
+{
+    QEMM_IODT_LINK* link = (QEMM_IODT_LINK*)iopt->memory;
+    if(!link) return FALSE;
+    BOOL ok = TRUE;
+    for(int i = 0; i < link->count; ++i)
+    {
+        QEMM_IODT* item = &link->iodt[i];
+        if(!(item->port & QEMM_RELEASED)) continue;
+        if(!QEMM_AcquirePort(item)) ok = FALSE;
+    }
+    return ok;
 }
 
 BOOL QEMM_Install_IOPortTrap(QEMM_IODT* inputp iodt, uint16_t count, QEMM_IOPT* outputp iopt)
 {
     if(iopt->memory) return FALSE;
+    BOOL complete = TRUE;
+    const BOOL cached = QEMM_DOSMEM != 0;
     QEMM_IODT* mem = malloc(sizeof(*mem)*count);
     QEMM_IODT_LINK* newlink = malloc(sizeof(*newlink));
     if(!mem || !newlink)
@@ -259,7 +315,7 @@ BOOL QEMM_Install_IOPortTrap(QEMM_IODT* inputp iodt, uint16_t count, QEMM_IOPT* 
         {
             uint32_t codesize = (uintptr_t)&QEMM_RM_WrapperEnd - (uintptr_t)&QEMM_RM_Wrapper;
             //_LOG("QEMM dos mem size: %d\n", codesize);
-            QEMM_DOSMEM = DPMI_HighMalloc((codesize + 4 + 2 + 15)>>4, TRUE);
+            QEMM_DOSMEM = DPMI_HighMalloc((codesize + QEMM_RM_ENTRY + 15)>>4, TRUE);
             if(!QEMM_DOSMEM)
                 goto fail;
             void* buf = malloc(codesize);
@@ -270,10 +326,10 @@ BOOL QEMM_Install_IOPortTrap(QEMM_IODT* inputp iodt, uint16_t count, QEMM_IOPT* 
                 free(buf);
                 goto fail;
             }
-            QEMM_ResetOPL();
+            QEMM_PublishOPL();
             DPMI_LMemcpy(DPMI_SEGOFF2L(QEMM_DOSMEM, 0), DPMI_PTR2L(&QEMM_Callback.address), 4);
             memcpy_c2d(buf, &QEMM_RM_Wrapper, codesize); //copy to ds seg in case cs&ds are not same
-            DPMI_LMemcpy(DPMI_SEGOFF2L(QEMM_DOSMEM, 4+2), DPMI_PTR2L(buf), codesize);
+            DPMI_LMemcpy(DPMI_SEGOFF2L(QEMM_DOSMEM, QEMM_RM_ENTRY), DPMI_PTR2L(buf), codesize);
             free(buf);
         }
 
@@ -281,7 +337,7 @@ BOOL QEMM_Install_IOPortTrap(QEMM_IODT* inputp iodt, uint16_t count, QEMM_IOPT* 
         r.w.ip = QEMM_EntryIP;
         r.w.ax = 0x1A07;
         r.w.es = QEMM_DOSMEM&0xFFFF;
-        r.w.di = 4+2;
+        r.w.di = QEMM_RM_ENTRY;
         if(DPMI_CallRealModeRETF(&r) != 0 || (r.w.flags&CPU_CFLAG))
             goto fail;
         QEMM_WrapperInstalled = TRUE;
@@ -291,15 +347,20 @@ BOOL QEMM_Install_IOPortTrap(QEMM_IODT* inputp iodt, uint16_t count, QEMM_IOPT* 
 
     for(int i = 0; i < count; ++i)
     {
-        uint16_t port = mem[i].port;
-        uint8_t previous;
-        if(!QEMM_PortCall(0x1A08, port, &previous) ||
-           (!previous && !QEMM_PortCall(0x1A09, port, NULL)))
+        if(!QEMM_AcquirePort(&mem[i]))
         {
-            QEMM_ClearNewPorts(mem, i);
-            goto fail;
+            // Retain a dispatch entry and an owning handle for every port
+            // QPI refused to release. The caller can retry its cleanup.
+            int kept = 0;
+            for(int j = 0; j < i; ++j)
+                if(!(mem[j].port & 0xFFFF0000UL) &&
+                   !QEMM_PortCall(0x1A0A, (uint16_t)mem[j].port, NULL))
+                    mem[kept++] = mem[j];
+            if(!kept) goto fail;
+            count = kept;
+            complete = FALSE;
+            break;
         }
-        mem[i].port |= (uint32_t)previous << 16;
     }
 
     newlink->iodt = mem;
@@ -311,19 +372,28 @@ BOOL QEMM_Install_IOPortTrap(QEMM_IODT* inputp iodt, uint16_t count, QEMM_IOPT* 
     QEMM_IODT_Link = newlink;
     STIL();
     iopt->memory = (uintptr_t)newlink;
-    return TRUE;
+    return complete;
 
 fail:
-    QEMM_ReleaseIOPortTrap();
+    if(!cached) QEMM_ReleaseIOPortTrap();
+    else if(!QEMM_IODT_header.next) QEMM_DetachWrapper();
     free(newlink);
     free(mem);
     return FALSE;
 }
 
+BOOL QEMM_EnsureIOPortTrap(QEMM_IODT* iodt, uint16_t count, QEMM_IOPT* iopt)
+{
+    QEMM_IODT_LINK* link = (QEMM_IODT_LINK*)iopt->memory;
+    if(link && link->count == count) return QEMM_RestoreIOPortTrap(iopt);
+    if(link && !QEMM_Uninstall_IOPortTrap(iopt)) return FALSE;
+    return QEMM_Install_IOPortTrap(iodt, count, iopt);
+}
+
 BOOL QEMM_Uninstall_IOPortTrap(QEMM_IOPT* inputp iopt)
 {
     if(!iopt->memory)
-        return TRUE;
+        return QEMM_IODT_header.next || QEMM_DetachWrapper();
     QEMM_IODT_LINK* link = (QEMM_IODT_LINK*)iopt->memory;
     // Keep the old dispatch table if QPI refuses to release a port.
     for(int i = 0; i < link->count; ++i)
@@ -332,11 +402,10 @@ BOOL QEMM_Uninstall_IOPortTrap(QEMM_IOPT* inputp iopt)
             continue;
         if(!QEMM_PortCall(0x1A0A, (uint16_t)link->iodt[i].port, NULL))
         {
-            for(int j = 0; j < i; ++j)
-                if(!(link->iodt[j].port & 0xFFFF0000UL))
-                    QEMM_PortCall(0x1A09, (uint16_t)link->iodt[j].port, NULL);
+            QEMM_RestoreIOPortTrap(iopt);
             return FALSE;
         }
+        link->iodt[i].port |= QEMM_RELEASED;
     }
     CLIS();
     iopt->memory = 0;

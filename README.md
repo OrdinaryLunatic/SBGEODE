@@ -6,13 +6,15 @@ On the Geode, the playback interrupt can arrive while DOS is busy changing video
 
 We checked the analog output of a **500 MHz Geode LX with a CS5536 and a Realtek ALC203 codec**. Recordings cover FM with digital effects, speech streamed from XMS, General MIDI through SoundFont banks, and tracker playback through the emulated DSP. [Hardware results by sound system](#audio-systems-exercised-on-hardware)
 
-[Download SBGEODE 1.0.1 for DOS](https://github.com/OrdinaryLunatic/SBGEODE/releases/download/v1.0.1/SBGEODE-1.0.1.zip) · [ZIP checksum](https://github.com/OrdinaryLunatic/SBGEODE/releases/download/v1.0.1/SHA256SUMS) · [Полная версия на русском](#на-русском)
+[Download SBGEODE 1.0.2 for DOS](https://github.com/OrdinaryLunatic/SBGEODE/releases/download/v1.0.2/SBGEODE-1.0.2.zip) · [ZIP checksum](https://github.com/OrdinaryLunatic/SBGEODE/releases/download/v1.0.2/SHA256SUMS) · [Полная версия на русском](#на-русском)
 
-## Updating from 1.0
+## Updating from 1.0.1
 
-Replace `SBGEODE.EXE` and reboot DOS before loading the new version. Keep your existing command line and `BLASTER` settings.
+Replace `SBGEODE.EXE` and reboot DOS before loading the new driver. Keep your Sound Blaster settings. If you change the resident configuration from a batch file, check the [return codes](#command-line-options) before starting the application.
 
-[Version 1.0.1](https://github.com/OrdinaryLunatic/SBGEODE/releases/tag/v1.0.1) fixes a possible division by zero in SoundFont MIDI synthesis, restores FM playback when enabling OPL after startup with `/OPL=0`, and corrects port writes for 16-bit ISA DMA. It also fixes how the CS5536 driver moves the end-of-period marker after a delayed interrupt and reads the playback position when the DMA ring wraps.
+**Check your MIDI voice limit.** Version 1.0.1 could report 64 voices even when a different limit was requested, and the synthesizer could exceed the setting. In 1.0.2, `/VMPU` and `/VMPU=1` select 128 voices. Use `/VMPU=64` to cap playback at 64. Explicit limits from 32 to 256 are enforced. MIDI synthesis remains off by default.
+
+[Version 1.0.2](https://github.com/OrdinaryLunatic/SBGEODE/releases/tag/v1.0.2) fixes an XM playback crash on affected HDPMI32i builds, restores IRQ 9 delivery and corrects DMA pause, restart and buffer handling. OPL timers now report the correct status through the real-mode QEMM interface. Large MIDI bursts leave time for PCM mixing.
 
 ## Requirements and first run
 
@@ -24,7 +26,7 @@ Replace `SBGEODE.EXE` and reboot DOS before loading the new version. Keep your e
 | 32-bit protected-mode DOS | HDPMI32i supplies protected-mode I/O trapping. The DOS extender must run the application through DPMI for this path to work. |
 | Both types | Configure the real-mode memory manager at boot and load HDPMI32i before SBGEODE. |
 
-With JemmEx or Jemm386 already loaded, put JLOAD, HDPMI32i and SBGEODE on the DOS path. Run the following once after boot from the directory containing `QPIEMU.DLL`, or give JLOAD the full path to the DLL.
+With JemmEx or Jemm386 already loaded, put JLOAD, HDPMI32i and SBGEODE on the DOS `PATH`. Run the following once after boot from the directory containing `QPIEMU.DLL`, or give JLOAD the full path to the DLL.
 
 ```dos
 JLOAD.EXE QPIEMU.DLL
@@ -35,15 +37,15 @@ SBGEODE.EXE /T=6
 
 | Audio interface | Application and driver settings |
 | --- | --- |
-| Digital effects and speech | **Sound Blaster 16**, address **220h**, IRQ **5**, DMA **1**, high DMA **5**. For an older title that only offers SB Pro, select **Sound Blaster Pro** and start SBGEODE with `/T=4`. |
+| Digital effects and speech | **Sound Blaster 16**, address **220h**, IRQ **5**, 8-bit DMA **1**, 16-bit DMA **5**. For an older title that only offers SB Pro, select **Sound Blaster Pro** and start SBGEODE with `/T=4`. |
 | FM music | **AdLib** or **OPL** at port **388h**. |
-| General MIDI music | Select **General MIDI / MPU-401** at **330h**. Supply a SoundFont 2 bank and start the driver with `SBGEODE.EXE /T=6 /VMPU=1 /VMSF=C:\MIDI\BANK.SF2` for 64 voices. Without `/VMSF`, the driver looks for `SBEMUSF.SF2`. |
+| General MIDI music | Select **General MIDI / MPU-401** at **330h**. Supply a SoundFont 2 bank and start the driver with `SBGEODE.EXE /T=6 /VMPU=1 /VMSF=C:\MIDI\BANK.SF2` for up to 128 voices. Without `/VMSF`, the driver looks for `SBEMUSF.SF2`. |
 
-**Start with the default XMS setting.** Speech and effects can play directly from XMS whenever the allocated sample buffer fits below 16 MiB. If FM music plays but digital voices or effects are missing or garbled, first check the game's digital device, IRQ and DMA settings. If those match, reboot and try `SBGEODE.EXE /T=6 /XMSLOW` as the first driver invocation. The switch changes where legacy XMS clients can allocate memory. It can help one program and leave too little low memory for another.
+**Start with the default XMS setting.** Speech and effects can play directly from XMS whenever the allocated sample buffer fits below 16 MiB. If FM music plays but digital voices or effects are missing or garbled, first check the game's digital device, IRQ and DMA settings. If those match, reboot and try `SBGEODE.EXE /T=6 /XMSLOW` as the first driver invocation. The switch changes where legacy XMS clients can allocate memory. It can help one program and leave too little free memory below 16 MiB for another.
 
 Run `SBGEODE.EXE` again to inspect the resident settings.
 
-Memory-manager downloads: [Jemm and QPIEMU](https://github.com/Baron-von-Riedesel/Jemm) · [HDPMI32i](https://github.com/crazii/HX)
+Download the memory managers from their project pages. [Jemm and QPIEMU](https://github.com/Baron-von-Riedesel/Jemm) · [HDPMI32i](https://github.com/crazii/HX)
 
 ## Command-line options
 
@@ -59,11 +61,30 @@ Memory-manager downloads: [Jemm and QPIEMU](https://github.com/Baron-von-Riedese
 | `/XMSLOW` | Limit new legacy XMS allocations to blocks entirely below 16 MiB. Off by default. Select this at the first driver invocation after boot. |
 | `/VOL`, `/SFXVOL` | Master volume and digital-effects volume, each 0–100. Lower `/SFXVOL` to reduce effects while preserving the FM level. |
 | `/OPL`, `/FMQ` | Enable or disable FM emulation. FM quality 0 selects the synthesis rate automatically, 1 forces half rate and 2 forces full rate. |
-| `/K`, `/FILT`, `/SWAP` | Internal sample rate in Hz, PCM filtering and stereo channel order. Filtering ranges from 0 (linear) to 2 (sinc interpolation). Swap mode 1 reverses PCM only, and 2 reverses the entire mix. |
+| `/K`, `/O` | Geode accepts and reports the requested rate (`/K` from 4000 to 192000 Hz, default 22050) and output (`/O=0` or `1`, default 1) for compatibility with existing batch files. Output stays at 48 kHz with the same routing. Changing only these settings during playback leaves the card and FM synthesis running. |
+| `/R` | Restart the resident audio driver once. Stop PCM playback first. The driver rejects the entire request if PCM is busy, even when `/R` is combined with `/K` or `/O`. |
+| `/FILT`, `/SWAP` | PCM filtering and stereo channel order. Level 0 uses linear interpolation. Level 1 adds a low-pass filter at input rates up to 24 kHz. Level 2 uses eight-tap sinc interpolation. `/SWAP=1` reverses PCM only, and `/SWAP=2` reverses the entire mix. |
 | `/FIXTC`, `/VIRQ` | Correct legacy DSP time constants for common sample rates, and select the virtual sound IRQ route. `/VIRQ=1` uses the real-mode vector for protected-mode clients with a real-mode sound handler. `/VIRQ=0` uses the protected-mode vector. |
-| `/P`, `/MCOM` | MPU-401 UART address and external MIDI routing. The default address is 330h. For serial MIDI output, `/MCOM=1` through `4` select COM1 through COM4. Value 9 selects the hardware MPU. |
-| `/VMPU`, `/VMSF`, `/MSHARE` | Enable software MIDI synthesis and select a SoundFont 2 bank. `/VMPU=0` disables the synth, `/VMPU=1` selects 64 voices, and 32–256 sets an explicit voice limit. `/MSHARE` assigns 4–14 sixteenths of an audio period to MIDI synthesis (default 10). A smaller budget leaves more CPU time for the application but can cut notes under load. |
+| `/P` | MPU-401 uses two consecutive ports, 330h and 331h by default. Use `/P=0` to disable the MPU-401. Choose a free pair with a base no higher than FFFEh. The driver checks both ports against SB, OPL, DMA, PIC and serial ports. In real mode 388h is reserved even with `/OPL=0` because QEMM handles timer reads there. |
+| `/MCOM`, `/DBG` | Values 1–4 select COM1–COM4. An explicit UART base must be a multiple of 8 between 100h and FFF8h, for example `/MCOM=3F8`. MIDI and debugging require separate 8-port blocks. COM numbers and explicit addresses pointing to the same UART conflict. `/MCOM=9` selects the hardware MPU. |
+| `/VMPU` | Software MIDI synthesis is off on first load unless enabled. `/VMPU` and `/VMPU=1` enable it with a limit of 128 voices. `/VMPU=0` disables it. Set 32–256 explicitly to choose a different limit. For example, `/VMPU=64` caps playback at 64 voices. |
+| `/VMSF` | Select a SoundFont 2 bank. A single note can use several voices. The synth reserves 256 voice slots so you can change the limit without reloading the bank. |
+| `/MSHARE` | Set the time budget for MIDI synthesis to 4–14 sixteenths of an audio period (default 10). Under load the driver can cut notes even below the voice limit. A smaller budget leaves more CPU time for the application. |
+| `/SCL`, `/SC`, `/SCFM`, `/SCMPU` | Before installing the driver, use `/SCL` to list detected sound cards. At installation, select a card by its decimal index for PCM (`/SC`), hardware FM (`/SCFM`) or hardware MPU-401 (`/SCMPU`). A nonzero `/SCMPU` conflicts with software MIDI synthesis. |
+| `/COML` | List the available COM ports. |
+| `/MDBG` | MPU-401 diagnostics. Level 0 disables logging, 1 logs commands and reads, and 2 also logs data writes. |
 | `/?` | Display the executable’s option list and accepted values. |
+
+**Changing a running driver.** When you specify `/A`, `/I`, `/D`, `/H`, `/T` or `/P`, SBGEODE checks the space for the resulting `BLASTER` value in COMMAND.COM before submitting the request. Other changes leave the environment alone. The client retries a failed read once and sends the update only once.
+
+| DOS `ERRORLEVEL` | Resident update |
+| --- | --- |
+| 0 | The client read back the settings and completed any requested environment update. |
+| 1 | A local check failed, for example insufficient DOS environment space. The request was not submitted. |
+| 2 | The update may have taken effect. Compare the reported settings with the `BLASTER` line in the output of `SET` before launching a game. Avoid automatically repeating `/R`. |
+| 255 | The client could not prepare the request, read the initial settings, or obtain acceptance from the resident. |
+
+If the resident accepted the request but both reads failed, the client uses the accepted values for `BLASTER` and returns 2. If the update status and current settings are both unknown, it leaves `BLASTER` unchanged. In DOS batch files, check `IF ERRORLEVEL` in descending order.
 
 </details>
 
@@ -71,22 +92,24 @@ Memory-manager downloads: [Jemm and QPIEMU](https://github.com/Baron-von-Riedese
 
 SBGEODE builds on crazii’s SBEMU. The upstream CS5535/CS5536 driver submission reports a successful DJGPP build and lists testing on physical hardware as pending. [Upstream test plan](https://github.com/crazii/SBEMU/pull/196)
 
-We wrote the CS5536 AC’97 playback driver from scratch for SBGEODE, independently of SBEMU’s upstream CS5535/CS5536 driver and without using its code. SBGEODE 1.0 also changes how DOS applications interact with the emulated Sound Blaster. On the DOS side, they cover interrupt delivery, sample decoding and XMS buffer placement. On the controller side, they cover DMA scheduling and the analog mixer. The results below come from a physical **500 MHz AMD Geode LX, CS5536 controller and Realtek ALC203 AC’97 codec** under MS-DOS 6.22. [SBEMU](https://github.com/crazii/SBEMU) · [Upstream CS5535/CS5536 driver](https://github.com/crazii/SBEMU/blob/43722f7318212dc50bac2df852ff16a3b3097067/mpxplay/au_cards/sc_cs5535.c)
+We wrote the CS5536 AC’97 playback driver from scratch for SBGEODE, independently of SBEMU’s upstream CS5535/CS5536 driver and without using its code. SBGEODE 1.0 changed interrupt delivery, sample decoding and XMS buffer placement on the DOS side, as well as DMA scheduling and analog mixer control on the controller side. The results below come from a physical **500 MHz AMD Geode LX, CS5536 controller and Realtek ALC203 AC’97 codec** under MS-DOS 6.22. [SBEMU](https://github.com/crazii/SBEMU) · [Upstream CS5535/CS5536 driver](https://github.com/crazii/SBEMU/blob/43722f7318212dc50bac2df852ff16a3b3097067/mpxplay/au_cards/sc_cs5535.c)
 
 | Area | What SBGEODE changes | Why it matters |
 | --- | --- | --- |
 | CS5536 playback | The controller can keep playing queued audio through a short CPU stall. The driver also handles a boundary condition when the hardware advances to the next playback buffer. | A brief interruption in CPU service need not become a gap at the speakers. Long stalls can still exhaust the queued audio. |
 | Digital effects | The PCM mixer preserves sampling phase across blocks, offers eight-tap sinc interpolation, and holds the last DAC level when a transfer ends. Effects have their own volume control. | Short effects can end without an abrupt jump to zero. You can turn down effects while keeping FM music at the same level. |
-| Sample playback compatibility | SBGEODE handles the SB16 DSP 42h sample-rate command and preserves the decoder state between blocks of Creative ADPCM audio. | Software using that rate command can play samples at the intended pitch and tempo. Compressed effects can continue across block boundaries without restarting the decoder. |
+| Sample playback compatibility | SBGEODE handles the SB16 DSP `42h` sample-rate command and preserves the decoder state between blocks of Creative ADPCM audio. | Software using `42h` can play samples at the intended pitch and tempo. Compressed effects can continue across block boundaries without restarting the decoder. |
 | FM and General MIDI | FM can run at half or full synthesis rate. The SoundFont mixer uses a Geode-optimized voice loop and lets you set the share of CPU time spent rendering MIDI. | You can favor richer music or leave more processor time for the application. Dense arrangements can still lose notes. |
 | DOS sound drivers | A protected-mode application's virtual sound interrupt can reach a resident real-mode handler. With Jemm, VCPI can be disabled after loading so compatible extenders use DPMI. | This covers software that runs in protected mode but relies on a real-mode sound driver, as well as extenders that otherwise bypass DPMI sound trapping. |
 | Audio buffers in XMS | The optional `/XMSLOW` mode keeps new legacy XMS allocations entirely below the 16 MiB ISA DMA boundary. | Speech or effects streamed directly from XMS can play alongside FM music even when the machine has much more than 16 MiB of RAM. |
 
 ## Audio systems exercised on hardware
 
-These results were measured with the 599,552-byte `SBGEODE.EXE` shipped in **1.0**, under MS-DOS 6.22 on the Geode LX / CS5536.
+**Playback checks for 1.0.2.** On the Geode LX, we recorded the candidate at 11,025, 44,100 and 48,000 Hz with all three filter settings, with and without MIDI load. Playback continued through the test passages on both stereo channels. We also verified IRQ 5, 7 and 9 in real and protected mode, digital effects alongside FM music, and XM playback after a pause. The packaged executable differs from the tested candidate by one byte in its version string.
 
-| Sound system or output path | Result with the v1.0 executable |
+**Earlier hardware results.** The following tables cover the 599,552-byte `SBGEODE.EXE` shipped in **1.0**, under MS-DOS 6.22 on the Geode LX / CS5536.
+
+| Sound system or output path | Result with the 1.0 executable |
 | --- | --- |
 | DMX · Sound Blaster PCM with OPL music | Digital effects were audible at startup, after a level change, and after a normal return to DOS and relaunch on the same boot. |
 | Real-mode Sound Blaster PCM | Individually triggered effects were identifiable in the analog recording. |
@@ -97,7 +120,7 @@ These results were measured with the 599,552-byte `SBGEODE.EXE` shipped in **1.0
 | Stereo PCM · channel routing | Left-only, right-only and two-channel passages played in sequence. The measured tones were 997 Hz and 1,499 Hz. |
 | OPL timer registers | The timer flags observed by the DOS application matched the expected 80 µs and 320 µs intervals. |
 | Sound Blaster DSP · sample transfer modes | The transfers produced identifiable tones. With `/FIXTC=0`, the measured frequencies matched the programmed rates. |
-| Sound Blaster 16 · DSP rate command 42h | Substituting 42h for 41h when setting the sample rate preserved the measured pitch with `/FIXTC=0`. |
+| Sound Blaster 16 · DSP rate command `42h` | Substituting `42h` for `41h` when setting the sample rate preserved the measured pitch with `/FIXTC=0`. |
 | HMI OPL2 · default XMS and `/XMSLOW` | The recorded passages matched across both XMS settings. |
 
 **Application playback on SBGEODE 1.0.** Each output listed below was selected in a DOS application and confirmed by comparing the Geode’s analog output with a reference recording.
@@ -118,6 +141,10 @@ These results were measured with the 599,552-byte `SBGEODE.EXE` shipped in **1.0
 
 | Symptom | Cause and action |
 | --- | --- |
+| FM music stops when MIDI starts | While SoundFont voices are active, SBGEODE gives MIDI priority over software OPL. Select one music device in the application. Digital effects can play alongside either one. |
+| MIDI notes sound late or end early | Large queues can delay events. The voice limit is a ceiling. The time budget can force the driver to release voices sooner. Try a simpler bank and check `/MSHARE` before increasing the limit. |
+| A brief gap coincides with a video mode change | A long video BIOS call can outlast the 24 ms playback buffer. The driver cannot guarantee uninterrupted audio during a mode change. |
+| An XM player crashes with an invalid opcode (exception 06) on an older driver | Update the driver and reboot. On the affected HDPMI32i layout, 1.0.2 protects a real-mode call interrupted by the sound card. The protection uses 96 bytes of DOS memory and requires no BIOS or memory manager patches. |
 | Sample pitch is slightly high in a legacy Sound Blaster mode | The default time-constant correction rounds common sample rates. With `/FIXTC=0`, the driver follows the programmed divisor. Measured pitch error on high-speed commands 90h and 91h and on SB Pro stereo fell from about +1.4% to within 0.02% in the test tones. |
 | A WAV player returns DOS code `74h` after playback | The analog output matched the expected WAV audio even though the player returned this code. |
 | The CS5536 reports `EOP_ERR` during HMI OPL2 playback | The status flag appeared under both XMS policies. The recorded passages matched across settings, and the DMA pointer remained valid. |
@@ -131,9 +158,13 @@ These results were measured with the 599,552-byte `SBGEODE.EXE` shipped in **1.0
 
 ## Package and source
 
-The DOS download includes `SBGEODE.EXE`, a plain-text quick start, the user guide, corresponding source and license notices. The release asset `SHA256SUMS` verifies the ZIP. Inside the ZIP, `SHA256.TXT` verifies the individual files. The SHA-256 of `SBGEODE.EXE` in 1.0.1 (601,088 bytes) is `7745a73ff3cadd695831557f71fbb8eb8a030e8c3cc2311f51a164e2e6a01538`.
+The DOS download includes `SBGEODE.EXE`, a plain-text quick start, the user guide, corresponding source and license notices. The release asset `SHA256SUMS` verifies the ZIP. Inside the ZIP, `SHA256.TXT` verifies the individual files. The SHA-256 of `SBGEODE.EXE` in 1.0.2 (613,888 bytes) is `22efc4491dd3040467238fb3926bceadac596ca8dac0e04814d3fdd1deae268f`.
 
-To build it on Linux, extract `SOURCE.TAR` and enter `src/`, or open `src/` in the release checkout. With the DJGPP GCC 12.2.0 cross-toolchain and NASM 2.16.03 on your path, run `make -j8 VERSION=1.0.1`. The result is `output/sbemu.exe`, distributed as `SBGEODE.EXE`.
+To build it on Linux, extract `SOURCE.TAR` and enter `src/`, or open `src/` in the release checkout. With the DJGPP GCC 12.2.0 cross-toolchain and NASM 2.16.03 on your `PATH`, run `make -j8 VERSION=1.0.2`. The result is `output/sbemu.exe`, distributed as `SBGEODE.EXE`.
+
+### Rebuilding and testing from Git
+
+See [tests/README.md](https://github.com/OrdinaryLunatic/SBGEODE/blob/v1.0.2/tests/README.md) for the host arithmetic checks, incremental build test and DJGPP/Unicorn suite. The working tree can produce a different executable with the same version label. Record the SHA-256 of the file you test.
 
 ## Contributors
 
@@ -143,12 +174,14 @@ SBGEODE derives from crazii’s SBEMU, with sound drivers from MPXPlay, OPL emul
 
 ## Interesting facts
 
-These figures describe the recording archive at the time SBGEODE 1.0 was accepted on November 26, 2026.
+On December 29, 2026, **100 days** had passed since SBGEODE first played Sound Blaster audio on a physical Geode LX on September 20.
 
-- **78 hours, 42 minutes and 38 seconds of audio captured throughout the project.** These recordings preserve what actually came out of the PC. We used them to check whether a voice line played, whether samples ran at the right speed, and whether a change introduced clicks or gaps. We compared matched passages from repeated runs, and listened to selected A/B pairs ourselves. A quiet passage on a graph could be an intentional rest in the music; hearing the same passage in the reference recording helped settle the question.
-- **2,165 distinct hardware recordings, totaling 54.40 GB.** Playing time includes the quiet parts of each take. Identical PCM copies count once. Listening excerpts, emulator references and audio supplied with software are excluded from the totals.
-- **2,141 timed hardware test runs took 79 hours and 4 minutes in total.** Test runtime and audio recording time overlap.
-- **About 67 days** elapsed between the first build that played Sound Blaster audio on a physical Geode LX and the final 1.0 release.
+- **101 hours, 44 minutes and 22 seconds** of recorded audio. Listening to the entire archive without a break would take more than four days.
+- **3,642 unique recordings** from real hardware occupy **70.32 GB**.
+- **3,618 timed hardware runs** took **103 hours and 19 minutes** in total.
+- **1,161 of those runs** took place after the 1.0.1 release commit and accounted for **15 hours and 16 minutes**. The final check of 1.0.2 covered **90 scenarios** and produced **95 recordings**.
+
+The figures cover tests through December 28. Identical PCM streams count once. Test time includes diagnostic runs and failed attempts. It overlaps with recording time and excludes development work.
 
 ## На русском
 
@@ -158,13 +191,15 @@ These figures describe the recording archive at the time SBGEODE 1.0 was accepte
 
 Звук проверен на аналоговом выходе **AMD Geode LX 500 МГц с контроллером CS5536 и кодеком Realtek ALC203**. В записях подтверждены FM-музыка с цифровыми эффектами, речь из XMS, General MIDI через банки SoundFont и воспроизведение трекерных модулей через эмулируемый DSP. [Результаты по звуковым системам](#проверка-звуковых-систем-на-реальном-железе)
 
-[Скачать SBGEODE 1.0.1 для DOS](https://github.com/OrdinaryLunatic/SBGEODE/releases/download/v1.0.1/SBGEODE-1.0.1.zip) · [Контрольная сумма ZIP](https://github.com/OrdinaryLunatic/SBGEODE/releases/download/v1.0.1/SHA256SUMS) · [English version](#sbgeode)
+[Скачать SBGEODE 1.0.2 для DOS](https://github.com/OrdinaryLunatic/SBGEODE/releases/download/v1.0.2/SBGEODE-1.0.2.zip) · [Контрольная сумма ZIP](https://github.com/OrdinaryLunatic/SBGEODE/releases/download/v1.0.2/SHA256SUMS) · [English version](#sbgeode)
 
-### Обновление с версии 1.0
+### Обновление с версии 1.0.1
 
-Замените `SBGEODE.EXE` и перезагрузите DOS перед запуском новой версии. Команду загрузки драйвера и значения переменной `BLASTER` менять не требуется.
+Замените `SBGEODE.EXE` и перезагрузите DOS перед загрузкой нового драйвера. Сохраните настройки Sound Blaster. Если меняете параметры резидентного драйвера из BAT-файла, перед запуском программы проверяйте [коды возврата](#ключи-командной-строки).
 
-В [версии 1.0.1](https://github.com/OrdinaryLunatic/SBGEODE/releases/tag/v1.0.1) устранено возможное деление на ноль при синтезе MIDI через SoundFont, восстановлена работа FM-синтезатора при включении OPL после загрузки с `/OPL=0` и исправлена запись в порты 16-битного контроллера ISA DMA. В драйвере CS5536 исправлены перенос метки конца периода при задержке обработки прерывания и чтение позиции воспроизведения при переходе к началу кольцевого буфера DMA.
+**Проверьте предел полифонии MIDI.** Версия 1.0.1 могла показывать 64 голоса при другом заданном значении, а синтезатор мог превышать указанный предел. В 1.0.2 ключи `/VMPU` и `/VMPU=1` задают 128 голосов. Для ограничения в 64 голоса укажите `/VMPU=64`. Драйвер соблюдает явно заданный предел от 32 до 256 голосов. По умолчанию MIDI-синтез выключен.
+
+В [версии 1.0.2](https://github.com/OrdinaryLunatic/SBGEODE/releases/tag/v1.0.2) устранён сбой воспроизведения XM в некоторых сборках HDPMI32i, восстановлена работа IRQ 9, исправлены пауза, возобновление и обработка границ буферов DMA. Таймеры OPL правильно возвращают состояние через интерфейс QEMM в реальном режиме. При поступлении большой порции MIDI у обработчика остаётся время на микширование PCM.
 
 ### Требования и первый запуск
 
@@ -189,7 +224,7 @@ SBGEODE.EXE /T=6
 | --- | --- |
 | Цифровые эффекты и речь | Выберите **Sound Blaster 16**, адрес **220h**, IRQ **5**, 8-битный DMA **1**, 16-битный DMA **5**. Если из подходящих устройств старая программа предлагает только **Sound Blaster Pro**, выберите его и запустите SBGEODE с `/T=4`. |
 | FM-музыка | Выберите **AdLib** или **OPL** на порту **388h**. |
-| General MIDI | Выберите **General MIDI / MPU-401** на порту **330h**. Подготовьте банк SoundFont 2 и запустите драйвер командой `SBGEODE.EXE /T=6 /VMPU=1 /VMSF=C:\MIDI\BANK.SF2` для синтеза с полифонией до 64 голосов. Без `/VMSF` драйвер ищет файл `SBEMUSF.SF2`. |
+| General MIDI | Выберите **General MIDI / MPU-401** на порту **330h**. Подготовьте банк SoundFont 2 и запустите драйвер командой `SBGEODE.EXE /T=6 /VMPU=1 /VMSF=C:\MIDI\BANK.SF2` для синтеза с полифонией до 128 голосов. Без `/VMSF` драйвер ищет файл `SBEMUSF.SF2`. |
 
 **Начните со штатных настроек XMS.** Речь и эффекты могут воспроизводиться напрямую из XMS, если буфер сэмпла целиком расположен ниже границы 16 МиБ. Если FM-музыка играет, а речь или эффекты пропадают либо искажаются, сначала проверьте выбранное в игре цифровое устройство, IRQ и DMA. Если параметры совпадают, перезагрузите DOS и при первом запуске драйвера выполните `SBGEODE.EXE /T=6 /XMSLOW`. Ключ меняет область, из которой старые XMS-клиенты могут выделять память. Одной программе это помогает, а другой может не хватить свободного блока ниже 16 МиБ.
 
@@ -211,11 +246,30 @@ SBGEODE.EXE /T=6
 | `/XMSLOW` | Ограничивает новые выделения памяти через старые функции XMS блоками, целиком расположенными ниже 16 МиБ. По умолчанию выключен. Задаётся при первом запуске драйвера после загрузки DOS. |
 | `/VOL`, `/SFXVOL` | Общая громкость и громкость цифровых эффектов, обе в диапазоне 0–100. Уменьшите `/SFXVOL`, чтобы приглушить эффекты, сохранив уровень FM-музыки. |
 | `/OPL`, `/FMQ` | Первый ключ включает или отключает эмуляцию FM. Второй задаёт частоту синтеза: 0 — автоматический выбор, 1 — половинная частота, 2 — полная. |
-| `/K`, `/FILT`, `/SWAP` | Внутренняя частота дискретизации в герцах, фильтрация PCM и порядок стереоканалов. Уровни фильтрации — от 0 (линейная интерполяция) до 2 (sinc-интерполяция). Значение `/SWAP=1` меняет местами каналы PCM, `/SWAP=2` — каналы всего выходного сигнала. |
+| `/K`, `/O` | Для совместимости с BAT-файлами драйвер принимает и показывает запрошенную частоту (`/K` от 4000 до 192000 Гц, по умолчанию 22050) и выход (`/O=0` или `1`, по умолчанию 1). На Geode частота выхода всегда 48 кГц, переключения разъёмов нет. Смена только этих параметров во время воспроизведения сохраняет работу карты и FM-синтезатора. |
+| `/R` | Однократный перезапуск резидентного аудиодрайвера. Сначала остановите воспроизведение PCM. Если PCM занят, драйвер отклонит всю команду, даже если вместе с `/R` указаны `/K` или `/O`. |
+| `/FILT`, `/SWAP` | Фильтрация PCM и порядок стереоканалов. На уровне 0 используется линейная интерполяция. На уровне 1 при входной частоте до 24 кГц включительно добавляется фильтр нижних частот. На уровне 2 применяется восьмиточечная sinc-интерполяция. Значение `/SWAP=1` меняет местами каналы PCM, `/SWAP=2` — каналы всего выходного сигнала. |
 | `/FIXTC`, `/VIRQ` | Первый ключ корректирует постоянные времени DSP для распространённых частот дискретизации. Второй выбирает маршрут виртуального звукового прерывания. При `/VIRQ=1` программа защищённого режима может вызвать звуковой обработчик через вектор реального режима. При `/VIRQ=0` используется вектор защищённого режима. |
-| `/P`, `/MCOM` | Адрес MPU-401 UART и выбор внешнего MIDI-выхода. Адрес по умолчанию — 330h. Значения `/MCOM` от 1 до 4 направляют MIDI в последовательные порты COM1–COM4 соответственно. Значение 9 выбирает аппаратный MPU. |
-| `/VMPU`, `/VMSF`, `/MSHARE` | Настройки программного MIDI-синтезатора. `/VMSF` задаёт банк SoundFont 2. При `/VMPU=0` синтез отключён, `/VMPU=1` выбирает 64 голоса, а значения 32–256 задают предел полифонии напрямую. `/MSHARE` выделяет на MIDI от 4 до 14 шестнадцатых долей периода воспроизведения (по умолчанию 10). Меньшая доля оставляет больше процессорного времени приложению, но при высокой нагрузке ноты могут обрываться. |
+| `/P` | MPU-401 занимает два соседних порта, по умолчанию 330h и 331h. Выберите свободную пару с начальным адресом не выше FFFEh. Ключ `/P=0` отключает MPU-401. Драйвер проверяет оба порта на пересечение с SB, OPL, DMA, PIC и последовательными портами. В реальном режиме 388h зарезервирован даже при `/OPL=0`, поскольку QEMM обрабатывает чтение таймера по этому адресу. |
+| `/MCOM`, `/DBG` | Значения 1–4 выбирают COM1–COM4. При задании адреса UART напрямую укажите кратное 8 значение от 100h до FFF8h, например `/MCOM=3F8`. Для MIDI и отладки нужны разные блоки из 8 портов. Номер COM и прямой адрес одного UART считаются конфликтом. Ключ `/MCOM=9` выбирает аппаратный MPU. |
+| `/VMPU` | При первой загрузке программный MIDI-синтез по умолчанию выключен. `/VMPU` и `/VMPU=1` включают его с пределом в 128 голосов. `/VMPU=0` выключает синтез. Предел можно задать явно в диапазоне 32–256. Например, `/VMPU=64` ограничивает полифонию 64 голосами. |
+| `/VMSF` | Выбор банка SoundFont 2. Одна нота может занимать несколько голосов. Синтезатор резервирует память для 256 голосов, поэтому предел можно менять без повторной загрузки банка. |
+| `/MSHARE` | Бюджет времени на MIDI-синтез составляет от 4 до 14 шестнадцатых долей периода воспроизведения (по умолчанию 10). При высокой нагрузке драйвер может прерывать ноты ещё до достижения предела полифонии. Меньший бюджет оставляет больше процессорного времени игре. |
+| `/SCL`, `/SC`, `/SCFM`, `/SCMPU` | До установки драйвера выведите список обнаруженных звуковых карт ключом `/SCL`. При установке выберите карту по десятичному номеру для PCM (`/SC`), аппаратного FM-синтеза (`/SCFM`) или аппаратного MPU-401 (`/SCMPU`). Ненулевое значение `/SCMPU` несовместимо с программным MIDI-синтезом. |
+| `/COML` | Выводит список доступных COM-портов. |
+| `/MDBG` | Диагностика MPU-401. Уровень 0 отключает журнал, 1 регистрирует команды и операции чтения, 2 также регистрирует запись данных. |
 | `/?` | Выводит список ключей и допустимых значений. |
+
+**Изменение настроек резидента.** Если указаны `/A`, `/I`, `/D`, `/H`, `/T` или `/P`, SBGEODE до отправки запроса проверяет, хватит ли места в окружении COMMAND.COM для нового значения `BLASTER`. Остальные команды не меняют окружение. При сбое контрольного чтения клиент повторяет чтение один раз. Команда изменения отправляется только один раз.
+
+| `ERRORLEVEL` в DOS | Результат изменения настроек |
+| --- | --- |
+| 0 | Клиент прочитал настройки резидента и при необходимости обновил окружение. |
+| 1 | Команда не отправлена из-за ошибки локальной проверки, например нехватки места в окружении DOS. |
+| 2 | Изменения могли вступить в силу. Перед запуском игры сверьте настройки резидента со строкой `BLASTER` в выводе команды `SET`. Избегайте автоматического повтора `/R`. |
+| 255 | Клиент не смог подготовить команду, получить исходные настройки или получил отказ резидента. |
+
+Если резидент принял команду, но оба контрольных чтения не удались, клиент записывает в `BLASTER` принятые значения и возвращает 2. Если неизвестны и результат записи, и текущие настройки, `BLASTER` остаётся прежним. В пакетных файлах DOS проверяйте `IF ERRORLEVEL` в порядке убывания кодов.
 
 </details>
 
@@ -236,7 +290,9 @@ SBGEODE.EXE /T=6
 
 ### Проверка звуковых систем на реальном железе
 
-Измерения выполнены под MS-DOS 6.22 на Geode LX / CS5536 с файлом `SBGEODE.EXE` размером 599 552 байта из релиза **1.0**.
+**Проверка воспроизведения для 1.0.2.** На Geode LX мы записали звук кандидата при 11 025, 44 100 и 48 000 Гц со всеми тремя настройками фильтра, с нагрузкой MIDI и без неё. На контрольных участках оба стереоканала звучали непрерывно. Также проверили IRQ 5, 7 и 9 в реальном и защищённом режимах, цифровые эффекты вместе с FM-музыкой и воспроизведение XM после паузы. Файл в архиве отличается от проверенного кандидата одним байтом в строке версии.
+
+**Результаты предыдущих испытаний.** В таблицах ниже приведены измерения под MS-DOS 6.22 на Geode LX / CS5536 с файлом `SBGEODE.EXE` размером 599 552 байта из релиза **1.0**.
 
 | Звуковая система или режим вывода | Результат с релизным файлом 1.0 |
 | --- | --- |
@@ -270,6 +326,10 @@ SBGEODE.EXE /T=6
 
 | Проявление | Причина и что можно сделать |
 | --- | --- |
+| FM-музыка прекращается при включении MIDI | Пока звучат голоса SoundFont, SBGEODE отдаёт им приоритет перед программным OPL. Выберите в приложении один источник музыки. Цифровые эффекты могут звучать с любым из них. |
+| Ноты MIDI запаздывают или обрываются | При большой очереди события могут запаздывать. Если времени на синтез не хватает, драйвер снимает голоса ещё до достижения предела полифонии. Прежде чем повышать предел, попробуйте более простой банк и проверьте `/MSHARE`. |
+| Короткий провал звука совпадает со сменой видеорежима | Вызов видео-BIOS может занять больше времени, чем покрывает буфер воспроизведения длительностью 24 мс. Во время переключения непрерывный звук не гарантирован. |
+| На старом драйвере проигрыватель XM завершается с исключением 06 (недопустимый код операции) | Обновите драйвер и перезагрузите DOS. В затронутых сборках HDPMI32i версия 1.0.2 сохраняет адрес вызова процедуры реального режима при прерывании от звукового контроллера. Для защиты требуется 96 байт памяти DOS. Менять BIOS или менеджер памяти не нужно. |
 | В старом режиме Sound Blaster сэмпл звучит чуть выше положенного | В штатном режиме коррекция постоянной времени округляет распространённые частоты дискретизации. С `/FIXTC=0` драйвер использует запрограммированный делитель. Для команд высокоскоростного режима 90h и 91h и стереорежима SB Pro отклонение высоты тестового тона уменьшилось примерно с +1,4 % до 0,02 % или меньше. |
 | Проигрыватель WAV после воспроизведения возвращает в DOS код `74h` | При таком коде возврата запись аналогового выхода совпала с ожидаемым звуком WAV. |
 | При воспроизведении HMI OPL2 контроллер CS5536 выставляет `EOP_ERR` | Флаг появлялся при обеих настройках XMS. Записанные фрагменты совпали, указатель DMA оставался корректным. |
@@ -282,9 +342,13 @@ SBGEODE.EXE /T=6
 
 ### Комплект поставки и исходный код
 
-В архиве для DOS находятся `SBGEODE.EXE`, краткая инструкция в обычном текстовом формате, руководство пользователя, соответствующие исходники и тексты лицензий. Файл `SHA256SUMS` на странице релиза позволяет проверить ZIP целиком, а `SHA256.TXT` внутри архива — каждый файл по отдельности. SHA-256 файла `SBGEODE.EXE` из версии 1.0.1 (601 088 байт) — `7745a73ff3cadd695831557f71fbb8eb8a030e8c3cc2311f51a164e2e6a01538`.
+В архиве для DOS находятся `SBGEODE.EXE`, краткая инструкция в обычном текстовом формате, руководство пользователя, соответствующие исходники и тексты лицензий. Файл `SHA256SUMS` на странице релиза позволяет проверить ZIP целиком, а `SHA256.TXT` внутри архива — каждый файл по отдельности. SHA-256 файла `SBGEODE.EXE` из версии 1.0.2 (613 888 байт) — `22efc4491dd3040467238fb3926bceadac596ca8dac0e04814d3fdd1deae268f`.
 
-Для сборки под Linux распакуйте `SOURCE.TAR` и перейдите в `src/` либо откройте `src/` в рабочей копии релиза. Добавьте кросс-компилятор DJGPP GCC 12.2.0 и NASM 2.16.03 в `PATH` и выполните `make -j8 VERSION=1.0.1`. Результат сборки — `output/sbemu.exe`, в релизе он называется `SBGEODE.EXE`.
+Для сборки под Linux распакуйте `SOURCE.TAR` и перейдите в `src/` либо откройте `src/` в рабочей копии релиза. Добавьте кросс-компилятор DJGPP GCC 12.2.0 и NASM 2.16.03 в `PATH` и выполните `make -j8 VERSION=1.0.2`. Результат сборки — `output/sbemu.exe`, в релизе он называется `SBGEODE.EXE`.
+
+#### Сборка и проверка из Git
+
+В [tests/README.md](https://github.com/OrdinaryLunatic/SBGEODE/blob/v1.0.2/tests/README.md#на-русском) описаны проверки арифметики, зависимостей сборки и тесты DJGPP в Unicorn. Локальная сборка может отличаться от опубликованной при той же строке версии. Записывайте SHA-256 проверяемого файла.
 
 ### Участники проекта
 
@@ -294,9 +358,11 @@ OrdinaryLunatic разработал SBGEODE при участии Claude, ChatG
 
 ### Интересные факты
 
-Данные приведены на момент приёмки SBGEODE 1.0 — 26 ноября 2026 года.
+29 декабря 2026 года исполнилось **100 дней** с момента, когда SBGEODE впервые воспроизвёл звук Sound Blaster на физическом Geode LX. Это произошло 20 сентября.
 
-- **78 часов 42 минуты 38 секунд звука записано за время работы над проектом.** Записи сохранили то, что действительно звучало на выходе компьютера. По ним проверяли, прозвучала ли реплика, с нужной ли скоростью воспроизводились сэмплы, появились ли после изменений щелчки или провалы. Соответствующие фрагменты повторных прогонов сравнивали между собой, а отдельные пары лично прослушивали. Тихий участок на графике мог оказаться паузой в самой музыке. Разобраться помогало прослушивание того же фрагмента эталонной записи.
-- **2 165 уникальных записей с реального железа общим объёмом 54,40 ГБ.** Длительность включает тихие участки. Идентичные копии PCM учитывались один раз. Подготовленные для прослушивания нарезки, эталоны из эмуляторов и звук из комплектов программ в эти итоги не входят.
-- **2 141 аппаратный прогон с замером времени занял в сумме 79 часов 4 минуты.** Время прогонов и длительность аудиозаписей частично перекрываются.
-- **Около 67 дней** прошло от первой сборки, воспроизведшей звук Sound Blaster на физическом Geode LX, до финального релиза 1.0.
+- **101 час 44 минуты 22 секунды** записанного звука. Чтобы прослушать весь архив без перерыва, понадобилось бы больше четырёх суток.
+- **3 642 уникальные записи** с реального оборудования занимают **70,32 ГБ**.
+- **3 618 аппаратных прогонов** с замером времени заняли в общей сложности **103 часа 19 минут**.
+- После фиксации версии 1.0.1 провели **1 161 прогон** общей длительностью **15 часов 16 минут**. В ходе заключительной проверки версии 1.0.2 выполнили **90 сценариев** и получили **95 записей**.
+
+Статистика охватывает испытания по 28 декабря включительно. Одинаковые потоки PCM учитывались один раз. В общее время прогонов включены диагностические запуски и неудачные попытки. Время прогонов частично совпадает с длительностью записей и не включает работу над кодом.

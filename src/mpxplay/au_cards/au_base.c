@@ -1061,21 +1061,24 @@ unsigned int cv_channels_1_to_n(PCM_CV_TYPE_S *pcm_sample,unsigned int samplenum
 //sample rates
 unsigned int mixer_speed_lq(PCM_CV_TYPE_S* dest, unsigned int destsample, const PCM_CV_TYPE_S* source, unsigned int sourcesample, unsigned int channels, unsigned int samplerate, unsigned int newrate)
 {
-if(!sourcesample)
+if(!sourcesample || !samplerate || !newrate || (channels!=1 && channels!=2))
   return 0;
 
- const unsigned int instep=((samplerate/newrate)<<12) | (((4096*(samplerate%newrate)-1)/(newrate-1))&0xFFF);
+ // Keep the remainder: after newrate outputs the phase advances by
+ // exactly samplerate frames. An integral ratio has zero fractional step.
+ const uint64_t scaled=(uint64_t)samplerate<<12;
+ const uint64_t instep=scaled/newrate;
+ const unsigned int rem=scaled%newrate;
+ unsigned int error=0;
  const unsigned int total = sourcesample>>(channels-1);
  //const unsigned int inend=(total - 1) << 12; //for n samples, interpolation n-1 steps
  const unsigned int inend=total << 12; //beta6rc2: revert to 1.0beta3: this provide better buffer size alignment to improve timing & performance
  int16_t *pcm; int16_t const* intmp;
- unsigned int inpos = 0;
- assert(((sourcesample/channels)&0xFFF00000) == 0); //too many samples, need other approches.
- unsigned int buffcount = max(((unsigned long long)max(sourcesample,512)*newrate+samplerate-1)/samplerate,max(sourcesample,512))*2+32;
- assert(buffcount <= destsample);
+ uint64_t inpos = 0;
+ if(!total || total>=0x100000 || destsample<channels) return 0;
  int16_t* buff = dest;
 
- mpxplay_debugf(MPXPLAY_DEBUG_OUTPUT, "step: %08x, end: %08x\n", instep, inend);
+ mpxplay_debugf(MPXPLAY_DEBUG_OUTPUT, "step: %08x, end: %08x\n", (unsigned)instep, inend);
 
  pcm = buff;
  intmp = source;
@@ -1091,23 +1094,22 @@ if(!sourcesample)
   ipi <<= (ch-1);
   intmp1=intmp+ipi;
   //intmp2=intmp1+ch;
-  intmp2=ipi < total-ch ? intmp1+ch : intmp1; //beta6rc2: revert to 1.0beta3: this provide better buffer size alignment to improve timing & performance
+  intmp2=ipi+ch < total*ch ? intmp1+ch : intmp1; //beta6rc2: revert to 1.0beta3: this provide better buffer size alignment to improve timing & performance
   do{
    *pcm++= ((*intmp1++)*m1+(*intmp2++)*m2)/4096;// >> 12; //don't use shift, signed right shift impl defined, maybe logical shift
   }while(--ch);
   inpos+=instep;
-
-  if(pcm - buff >= destsample) //check overflow
+  if(error >= newrate-rem)
   {
-    assert(FALSE);
-    return pcm - buff;
+    error-=newrate-rem;
+    ++inpos;
   }
- }while(inpos<inend);
+  else error+=rem;
+ }while(inpos<inend && (unsigned)(pcm-buff)<=destsample-channels);
 
 
  mpxplay_debugf(MPXPLAY_DEBUG_OUTPUT, "sample count: %d\n", pcm-buff);
- //_LOG("MIXER_SPEED_LQ: %d, %d\n", pcm-buff, buffcount);
- assert(pcm-buff <= buffcount);
+ assert((unsigned)(pcm-buff) <= destsample);
  return pcm - buff;
 }
 

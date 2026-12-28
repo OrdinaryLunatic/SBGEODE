@@ -52,37 +52,50 @@ ser_print_com_ports()
     }
 }
 
-int
-ser_setup(int stype, unsigned int sdev)
+static bool valid_uart_base(unsigned int base)
 {
-    unsigned int iobase = 0;
-    if (sdev >= 1 && sdev <= 4) {
-        iobase = get_com_port_address(sdev);
-    } else {
-        if (stype == 1 && sdev == 9) { // HW MIDI only
-          iobase = 0;
-          sdev = 0; // Prevent error
-        }
-        if (sdev > 0xff) { // Check for typos (less than 3 hexadecimal digits)
-            iobase = sdev;
-        } else {
-            iobase = 0;
-        }
-    }
+    // UART register offsets are ORed into the low three bits of the base.
+    return base >= 0x100 && base <= 0xfff8 && !(base & 7);
+}
 
-    switch (stype) {
-        case 1: midi_iobase = iobase; break;
-        default: dbg_iobase = iobase; break;
-    }
+bool ser_valid_device(int stype, unsigned int sdev)
+{
+    return sdev <= 4 || (stype == SBEMU_SERIAL_TYPE_MIDI && sdev == 9) ||
+           valid_uart_base(sdev);
+}
 
-    if (iobase == 0) {
-        if (sdev != 0) {
-            printf("Invalid COM port %d\n", sdev);
-            return 1;
-        } else {
-            return 0;
-        }
+int ser_resolve(int stype, unsigned int sdev)
+{
+    if (sdev == 0 || (stype == SBEMU_SERIAL_TYPE_MIDI && sdev == 9))
+        return 0;
+    if (sdev <= 4)
+        sdev = get_com_port_address(sdev);
+    return valid_uart_base(sdev) ? (int)sdev : -1;
+}
+
+unsigned int ser_current_base(int stype)
+{
+    return stype == SBEMU_SERIAL_TYPE_MIDI ? midi_iobase : dbg_iobase;
+}
+
+int ser_setup(int stype, unsigned int sdev)
+{
+    int base = ser_resolve(stype, sdev);
+    if (base < 0) {
+        printf("Invalid COM port %d\n", sdev);
+        return 1;
     }
+    ser_configure(stype, base);
+    return 0;
+}
+
+void ser_configure(int stype, unsigned int iobase)
+{
+    if (stype == SBEMU_SERIAL_TYPE_MIDI)
+        midi_iobase = iobase;
+    else
+        dbg_iobase = iobase;
+    if (!iobase) return;
 
     unsigned int baud = (stype == SBEMU_SERIAL_TYPE_FASTDBG) ? DIV_BAUD_FASTDBG : ((stype == SBEMU_SERIAL_TYPE_MIDI) ? DIV_BAUD_MIDI : DIV_BAUD_DBG);
     /* set clock divisor */
@@ -100,7 +113,6 @@ ser_setup(int stype, unsigned int sdev)
     // stty -F /dev/ttyS0 9600 cs8 -cstopb -parenb && cat /dev/ttyS0
     // or: stty -F /dev/ttyS0 115200 cs8 -cstopb -parenb && cat /dev/ttyS0
 
-    return 0;
 }
 
 void

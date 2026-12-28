@@ -33,8 +33,8 @@ void PIC_RemapMaster(uint8_t vector);
 //remap PIC slave
 void PIC_RemapSlave(uint8_t vector);
 
-//mask an irq line
-void PIC_MaskIRQ(uint8_t irq);
+// Mask an IRQ line and return whether it was already masked.
+BOOL PIC_MaskIRQ(uint8_t irq);
 
 //unmask an irq line
 void PIC_UnmaskIRQ(uint8_t irq);

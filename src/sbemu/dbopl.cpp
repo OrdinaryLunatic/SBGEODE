@@ -842,7 +842,7 @@ template< bool opl3Mode>
 		uint32_t tcIndex = (1 + phaseBit) << 8;
 		sample += (int32_t)Op(5)->GetWave( tcIndex, tcVol );
 	}
-	sample <<= 1;
+	sample *= 2;
 	if ( opl3Mode ) {
 		output[0] += sample;
 		output[1] += sample;

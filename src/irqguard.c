@@ -23,15 +23,19 @@ static void __NAKED IRQGUARD_Handler()
 }
 static void __NAKED IRQGUARD_HandlerEnd() {}
 
+BOOL IRQGUARD_Matches(uint8_t irq)
+{
+    return IRQGUARD_Installed && irq == IRQGUARD_IRQ;
+}
+
 BOOL IRQGUARD_Install(uint8_t irq)
 {
-    if(IRQGUARD_Installed && irq == IRQGUARD_IRQ)
+    if(IRQGUARD_Matches(irq))
         return TRUE;
 
     const uint16_t datasize = IRQGUARD_BYTE_LOC+1; //far ptr + guard byte
-    if(!IRQGUARD_Installed)
+    if(!IRQGUARD_DOSMEM)
     {
-        assert(IRQGUARD_DOSMEM == 0);
         uint32_t codesize = (uintptr_t)&IRQGUARD_HandlerEnd - (uintptr_t)&IRQGUARD_Handler;
         IRQGUARD_DOSMEM = DPMI_HighMalloc((codesize+datasize+15)>>4, TRUE);
         if(IRQGUARD_DOSMEM == 0)
@@ -49,11 +53,10 @@ BOOL IRQGUARD_Install(uint8_t irq)
     //if rawIVT is used, it will prevent DPMI and PM games to process it
     if(DPMI_InstallRealModeISR_Direct(vec, (uint16_t)IRQGUARD_DOSMEM, datasize, &IRQGUARD_Handle, FALSE) != 0)
     {
-        STIL();
-        DPMI_HighFree(IRQGUARD_DOSMEM);
-        IRQGUARD_DOSMEM = 0;
+        // Keep the wrapper available for rollback, even if no UMB is free.
         IRQGUARD_Installed = FALSE;
         IRQGUARD_IRQ = 0xFF;
+        STIL();
         return FALSE;
     }
     //far ptr
@@ -73,15 +76,18 @@ BOOL IRQGUARD_Uninstall()
     {
         assert(IRQGUARD_Handle.old_rm_offset != 0);
         assert(IRQGUARD_Handle.old_rm_cs != 0);
-        DPMI_UninstallRealModeISR_Direct(&IRQGUARD_Handle);
+        if(DPMI_UninstallRealModeISR_Direct(&IRQGUARD_Handle) != 0)
+            return FALSE;
         memset(&IRQGUARD_Handle, 0, sizeof(IRQGUARD_Handle));
-        DPMI_HighFree(IRQGUARD_DOSMEM);
-        IRQGUARD_DOSMEM = 0;
         IRQGUARD_Installed = 0;
         IRQGUARD_IRQ = 0xFF;
-        return TRUE;
     }
-    return FALSE;
+    if(IRQGUARD_DOSMEM)
+    {
+        DPMI_HighFree(IRQGUARD_DOSMEM);
+        IRQGUARD_DOSMEM = 0;
+    }
+    return TRUE;
 }
 
 void IRQGUARD_Enable()

@@ -1,9 +1,10 @@
 TARGET := output/sbemu.exe
 CC := i586-pc-msdosdjgpp-gcc
 CXX := i586-pc-msdosdjgpp-g++
+NASM := nasm
 DEBUG ?= 0
 
-VERSION ?= 1.0.1
+VERSION ?= 1.0.2
 
 INCLUDES := -I./mpxplay -I./sbemu -I./drivers/include
 DEFINES := -D__DOS__ -DSBEMU -DDEBUG=$(DEBUG) -DMAIN_SBEMU_VER=\"$(VERSION)\"
@@ -118,33 +119,50 @@ LINUX_DRIVERS_SRC := $(CTXFI_SRC) $(EMU10K1_SRC) $(TRIDENT_SRC) $(ALS4000_SRC) $
 SRC := $(LINUX_DRIVERS_SRC) $(CARDS_SRC) $(SBEMU_SRC)
 OBJS := $(patsubst %.cpp,output/%.o,$(patsubst %.c,output/%.o,$(SRC)))
 OBJS += output/xmslow_blob.o
+DEPS := $(filter-out output/xmslow_blob.d,$(OBJS:.o=.d))
 
-$(TARGET): $(OBJS)
+.PHONY: all clean distclean FORCE
+.DELETE_ON_ERROR:
+
+# Preserve stamp mtimes on no-op builds. Keep link flags separate so a
+# second link for symbols can reuse the exact same LTO objects.
+quote = '$(subst ','"'"',$(1))'
+output/.compile: settings = $(call quote,$(CC)) $(call quote,$(CXX)) $(call quote,$(CFLAGS))
+output/.link: settings = $(call quote,$(LDFLAGS))
+output/.asm: settings = $(call quote,$(NASM))
+output/.compile output/.link output/.asm: FORCE
+	@mkdir -p $(dir $@)
+	@printf '%s\n' $(settings) > $@.tmp && { cmp -s $@.tmp $@ && $(RM) $@.tmp || mv -f $@.tmp $@; }
+
+$(TARGET): $(OBJS) makefile output/.link
 	@mkdir -p $(dir $@)
 	$(SILENTMSG) "LINK\t$@\n"
-	$(SILENTCMD)$(CC) $(CFLAGS) -o $@ $^ $(LDFLAGS)
+	$(SILENTCMD)$(CC) $(CFLAGS) -o $@ $(OBJS) $(LDFLAGS)
 
 output/%.o: %.c
 	@mkdir -p $(dir $@)
 	$(SILENTMSG) "CC\t$@\n"
-	$(SILENTCMD)$(CC) $(CFLAGS) -c $< -o $@
+	$(SILENTCMD)$(CC) $(CFLAGS) -MMD -MP -c $< -o $@
 
 output/%.o: %.cpp
 	@mkdir -p $(dir $@)
 	$(SILENTCMD)$(SILENTMSG) "CXX\t$@\n"
-	$(SILENTCMD)$(CXX) $(CFLAGS) -c $< -o $@
+	$(SILENTCMD)$(CXX) $(CFLAGS) -MMD -MP -c $< -o $@
 
-output/xmslow.bin: sbemu/xmslow.asm
+output/xmslow.bin: sbemu/xmslow.asm makefile output/.asm
 	@mkdir -p $(dir $@)
-	nasm -f bin -o $@ $<
+	$(NASM) -f bin -o $@ $<
 
 output/xmslow_blob.o: sbemu/xmslow_blob.S output/xmslow.bin
 	$(SILENTCMD)$(CC) -c $< -o $@
 
+$(OBJS): makefile output/.compile
+-include $(DEPS)
+
 clean:
 	$(SILENTMSG) "CLEAN\n"
 	$(SILENTCMD)$(RM) $(OBJS)
-	$(SILENTCMD)$(RM) output/xmslow.bin
+	$(SILENTCMD)$(RM) $(DEPS) output/xmslow.bin output/.compile output/.link output/.asm
 # delete LTO -save-temps files
 	$(SILENTCMD)$(RM) output/sbemu.ltrans*
 

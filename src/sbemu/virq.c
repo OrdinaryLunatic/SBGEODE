@@ -9,7 +9,7 @@
 static uint8_t VIRQ_Mask[2];
 static int VIRQ_Irq = -1;
 static uint8_t VIRQ_ISR[2];
-static uint8_t VIRQ_OCW[2];
+static uint8_t VIRQ_ReadISR[2], VIRQ_HostReadISR[2];
 
 #define VIRQ_IS_VIRTUALIZING() (VIRQ_Irq != -1)
 
@@ -26,35 +26,27 @@ void VIRQ_Init()
 
 void VIRQ_Write(uint16_t port, uint8_t value)
 {
-    //_LOG("VIRQW:%x,%x\n",port,value);
-    if(VIRQ_IS_VIRTUALIZING())
+    if((port & 1) == 0) // PIC command port
     {
-        _LOG("VIRQW:%x,%x\n",port,value);
-        if((port&0x0F) == 0x00)
+        int index = port == 0x20 ? 0 : 1;
+        // Only OCW3 with RR set selects a register. OCW2 leaves it selected.
+        if((value & 0x9A) == 0x0A)
         {
-            int index = ((port==0x20) ? 0 : 1);
-            VIRQ_OCW[index] = value;
-
-            if(value == 0x20) //EOI: clear ISR
-            {
+            VIRQ_ReadISR[index] = value & 1;
+            // A virtual selection never reaches the physical controller.
+            if(!VIRQ_IS_VIRTUALIZING())
+                VIRQ_HostReadISR[index] = value & 1;
+        }
+        else if(VIRQ_IS_VIRTUALIZING())
+        {
+            if(value == 0x20) // at most one in-service line per virtual PIC
                 VIRQ_ISR[index] = 0;
-                return; //don't send to real PIC. it's virtualized
-            }
-
-            if(value == 0x0B) //read ISR
-                return; //don't send to real PIC, will be handled in VIRQ_Read.
-        }
-        return;
-    }
-    else
-    {
-        if((port&0x0F) == 0x00)
-        {
-            int index = ((port==0x20) ? 0 : 1);
-            VIRQ_OCW[index] = value;
+            else if((value & 0xF8) == 0x60)
+                VIRQ_ISR[index] &= ~(1u << (value & 7));
         }
     }
-    UntrappedIO_OUT(port, value);
+    if(!VIRQ_IS_VIRTUALIZING())
+        UntrappedIO_OUT(port, value);
 }
 
 uint8_t VIRQ_Read(uint16_t port)
@@ -65,12 +57,11 @@ uint8_t VIRQ_Read(uint16_t port)
         if((port&0x0F) == 0x00)
         {
             int index = ((port==0x20) ? 0 : 1);
-            if(VIRQ_OCW[index] == 0x0B)//ISR
+            if(VIRQ_ReadISR[index])
             {
                 _LOG("VIRQR: %x %x\n",port, VIRQ_ISR[index]);
                 return VIRQ_ISR[index];
             }
-            //return VIRQ_OCW[index] == 0x0B ? VIRQ_ISR[index] : UntrappedIO_IN(port);
         }
         _LOG("VIRQR: %x 0\n", port);
         return 0;
@@ -81,7 +72,7 @@ uint8_t VIRQ_Read(uint16_t port)
         if((port&0x0F) == 0x00)
         {
             int index = ((port==0x20) ? 0 : 1);
-            if(VIRQ_OCW[index] == 0x0B)//ISR
+            if(VIRQ_HostReadISR[index])
                 value &= VIRQ_Mask[index];
         }
         return value;
@@ -93,6 +84,7 @@ void VIRQ_SetRealModeVector(int enable) { VIRQ_RealModeVector = enable; }
 
 void VIRQ_Invoke(uint8_t irq, DPMI_REG* reg, BOOL VM)
 {
+    if(!VIRQ_IsSupported(irq)) return;
     _LOG("CALLINT %d\n", irq);
     
     int mask = PIC_GetIRQMask();
@@ -132,10 +124,13 @@ void VIRQ_Invoke(uint8_t irq, DPMI_REG* reg, BOOL VM)
     }
     else
     {
-        if(irq == 5)
-            DPMI_CallProtectedModeINT(0x0D, *reg);
-        else //7
-            DPMI_CallProtectedModeINT(0x0F, *reg);
+        // The inline INT instruction requires an immediate vector.
+        switch(irq)
+        {
+            case 5: DPMI_CallProtectedModeINT(0x0D, *reg); break;
+            case 7: DPMI_CallProtectedModeINT(0x0F, *reg); break;
+            case 9: DPMI_CallProtectedModeINT(0x71, *reg); break;
+        }
     }
     VIRQ_Irq = -1;
 

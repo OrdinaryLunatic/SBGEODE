@@ -56,6 +56,7 @@
 #define SBEMU_CMD_SET_SAMPLERATE    0x41 //set sample rate
 #define SBEMU_CMD_SET_SAMPLERATE_I  0x42 //intput sample rate
 #define SBEMU_CMD_CONTINUE_AUTO     0x45
+#define SBEMU_CMD_CONTINUE_AUTO16   0x47
 #define SBEMU_CMD_HALT_DMA          0xD0
 #define SBEMU_CMD_DAC_SPEAKER_ON    0xD1
 #define SBEMU_CMD_DAC_SPEAKER_OFF   0xD3
@@ -111,7 +112,7 @@
 
 typedef struct //external functions
 {
-    void(*StartPlayback)(void);     //start playing real hardware sound - not used.
+    struct mpxplay_audioout_info_s *playback; // persistent audio context for IRQ detection
     void (*RaiseIRQ)(uint8_t);      //raise virtual IRQ - not used (not working)
     void(*DMA_Write)(int,uint8_t);  //write DMA, (channel, value)
     uint32_t (*DMA_Size)(int);      //Get DMA size (channel)
@@ -128,7 +129,7 @@ void SBEMU_Mixer_Write(uint16_t port, uint8_t value);
 uint8_t SBEMU_Mixer_Read(uint16_t port);
 
 void SBEMU_DSP_Reset(uint16_t port, uint8_t value);
-void SBEMU_DSP_Write(uint16_t port, uint8_t value);
+int SBEMU_DSP_Write(uint16_t port, uint8_t value); // true if replacing a paused block
 uint8_t SBEMU_DSP_Read(uint16_t port);
 uint8_t SBEMU_DSP_WriteStatus(uint16_t port);
 uint8_t SBEMU_DSP_ReadStatus(uint16_t port); //read buffer status. 
@@ -140,6 +141,8 @@ uint8_t SBEMU_GetIRQ();
 uint8_t SBEMU_GetDMA();
 uint8_t SBEMU_GetHDMA();
 int SBEMU_HasStarted();
+int SBEMU_IsPaused(void);
+int SBEMU_PCMInUse(void);
 void SBEMU_Stop();
 
 int SBEMU_GetDACSpeaker();
@@ -160,9 +163,10 @@ uint8_t SBEMU_GetMixerReg(uint8_t index);
 int SBEMU_DecodeADPCM(uint8_t* adpcm, int bytes); //decode in place
 
 //for SBEMU_CMD_8BIT_DIRECT
-int SBEMU_GetDirectCount();
-void SBEMU_ResetDirect();
-const uint8_t* SBEMU_GetDirectPCM8();
+#define SBEMU_DIRECT_TAIL_MAX 512  // one Geode period is 288 mono frames
+int SBEMU_TakeDirectTail(int16_t* dst, int space);
+void SBEMU_KeepDirectTail(const int16_t* src, int frames);
+int SBEMU_DrainDirect(int16_t* dst, unsigned capacity);
 
 //hacks/workarounds
 int SBEMU_GetDetectionCounter();

@@ -1,4 +1,7 @@
 #include "opl3emu.h"
+#ifdef DJGPP
+#include "../qemm.h"
+#endif
 #include "dbopl.h"
 #include <new>
 
@@ -25,6 +28,11 @@ static uint8_t OPL3EMU_TimerValue[2];
 static uint8_t OPL3EMU_TimerRunning;
 static uint8_t OPL3EMU_TimerMask;
 static uint8_t OPL3EMU_TimerStatus;
+#ifdef DJGPP
+// Only init and control writes change TimerRunning. Give the PM poller
+// the actual latch address while idle. Never mirror a timer value.
+extern "C" { const uint8_t *OPL3EMU_PMIdleStatus; }
+#endif
 static uint32_t OPL3EMU_TimerPeriod[2];
 static uint64_t OPL3EMU_TimerDeadline[2];
 
@@ -69,6 +77,97 @@ static uint32_t OPL3EMU_ADLG_Volume[2] = {0x08,0x08};
 
 static DBOPL::Chip* OPL3EMU_Chip;
 
+// Count register gates, not operators or audible voices. Bits 0..8 and 16..24
+// match DBOPL. Bits 9..13 distinguish the five percussion triggers from
+// bit 31 of oplActive, which only indicates that rhythm mode is enabled.
+static uint32_t midiCounters[OPL_MIDI_END - OPL_MIDI_SKIPPED];
+static uint32_t skippedFrames, blockedKeys, pendingKeys;
+static bool midiWindow;
+
+static inline uint32_t& MidiCounter(unsigned selector)
+{
+    return midiCounters[selector - OPL_MIDI_SKIPPED];
+}
+
+static inline uint32_t DrumKeys(uint32_t bd)
+{
+    return (bd & 0x20) ? (bd & 31) << 9 : 0;
+}
+
+static inline void CountKeys(unsigned selector, uint32_t keys)
+{
+    while(keys)
+    {
+        ++MidiCounter(selector);
+        keys &= keys - 1;
+    }
+}
+
+uint32_t OPL3EMU_MidiCounter(unsigned selector)
+{
+    const unsigned index = selector - OPL_MIDI_SKIPPED;
+    return index < OPL_MIDI_END - OPL_MIDI_SKIPPED ? midiCounters[index] : 0;
+}
+
+void OPL3EMU_MidiPeriod(uint32_t frames, int opl_active)
+{
+    if(!frames)
+    {
+        midiWindow = false;
+        pendingKeys = blockedKeys = skippedFrames = 0;
+        return;
+    }
+    // Watch writes even when no key is down at the mixer boundary.
+    midiWindow = true;
+    if(!opl_active)
+    {
+        blockedKeys = skippedFrames = 0;
+        return;
+    }
+    uint32_t active = OPL3EMU_IsActive();
+    uint32_t keys = active & 0x01ff01ffu;
+    if(active & 0x80000000u) keys |= DrumKeys(OPL3EMU_Chip->regBD);
+    ++MidiCounter(OPL_MIDI_SKIPPED);
+    unsigned reason = keys ? OPL_MIDI_HELD : active ? OPL_MIDI_RHYTHM_IDLE : OPL_MIDI_TAIL;
+    ++MidiCounter(reason);
+    CountKeys(OPL_MIDI_BLOCKED_KEYS, keys & ~blockedKeys);
+    blockedKeys = keys;
+    uint32_t &peak = MidiCounter(OPL_MIDI_MAX_FRAMES);
+    skippedFrames = frames > UINT32_MAX - skippedFrames ? UINT32_MAX : skippedFrames + frames;
+    if(skippedFrames > peak) peak = skippedFrames;
+}
+
+// Called before the register changes. A key can start and end between two
+// interrupts. Repeated frequency writes with the same gate are not edges.
+static void MidiKeyWrite(uint32_t reg, uint32_t val)
+{
+    uint32_t before, after;
+    if(reg == 0xbd)
+    {
+        before = DrumKeys(OPL3EMU_Chip->regBD);
+        after = DrumKeys(val);
+    }
+    else
+    {
+        if((reg & 15) > 8) return;
+        const uint32_t bit = 1u << ((reg & 15) + ((reg & 0x100) ? 16 : 0));
+        before = OPL3EMU_Chip->oplActive & bit;
+        after = (val & 0x20) ? bit : 0;
+    }
+    const uint32_t on = after & ~before, off = before & ~after;
+    CountKeys(OPL_MIDI_ON, on);
+    CountKeys(OPL_MIDI_OFF, off);
+    CountKeys(OPL_MIDI_PAIRS, pendingKeys & off);
+    pendingKeys = (pendingKeys | on) & ~off;
+    blockedKeys &= ~off;
+}
+
+static inline void WriteRegister(uint32_t reg, uint32_t val)
+{
+    if(midiWindow && (reg & 0xf0) == 0xb0) MidiKeyWrite(reg, val);
+    OPL3EMU_Chip->WriteReg(reg, val);
+}
+
 /* Geode: optional half-rate rendering. The chip runs at samplerate/2 and the
    output is doubled by linear interpolation (y[2j] = (h[j-1]+h[j])/2,
    y[2j+1] = h[j]); an odd request leaves one output frame for the next call. */
@@ -99,6 +198,7 @@ int OPL3EMU_Init(int samplerate, int halfrate, int cpu_mhz)
     else
         OPL3EMU_Chip->Reset();
 
+    OPL3EMU_MidiPeriod(0, 0);
     OPL3EMU_Half = halfrate ? 1 : 0;
     OPL3EMU_ADLG_CtrlEnable = 0;
     OPL3EMU_Chans = 0;
@@ -107,6 +207,9 @@ int OPL3EMU_Init(int samplerate, int halfrate, int cpu_mhz)
     OPL3EMU_TimerRunning = 0;
     OPL3EMU_TimerMask = 0;
     OPL3EMU_TimerStatus = 0;
+#ifdef DJGPP
+    OPL3EMU_PMIdleStatus = &OPL3EMU_TimerStatus;
+#endif
     for(int i = 0; i < 2; ++i)
     {
         OPL3EMU_IndexReg[i] = 0;
@@ -189,7 +292,9 @@ int OPL3EMU_GenSamples(int16_t* pcm16, int count)
 uint32_t OPL3EMU_PrimaryRead(uint32_t val)
 {
     if(!OPL3EMU_Chip) return val;
-    OPL3EMU_TimerUpdate();
+    // Control writes already synchronize latched flags when both timers stop.
+    if(OPL3EMU_TimerRunning)
+        OPL3EMU_TimerUpdate();
     return (val & ~0xFF) | OPL3EMU_TimerStatus;
 }
 
@@ -233,8 +338,17 @@ uint32_t OPL3EMU_PrimaryWriteData(uint32_t val)
             }
         }
         OPL3EMU_TimerSyncIRQ();
+#ifdef DJGPP
+        OPL3EMU_PMIdleStatus = OPL3EMU_TimerRunning ? nullptr : &OPL3EMU_TimerStatus;
+        // Only control writes can clear a latch or start a new countdown.
+        // Reads may advance a deadline, but never undo the first overflow.
+        const uint8_t blocked = OPL3EMU_TimerStatus | OPL3EMU_TimerMask;
+        const uint8_t pending = OPL3EMU_TimerRunning &
+            ((blocked & OPL3EMU_TIMER1_FLAG ? 0 : 1) | (blocked & OPL3EMU_TIMER2_FLAG ? 0 : 2));
+        QEMM_SetOPLTimers(OPL3EMU_TimerStatus, pending, OPL3EMU_TimerDeadline);
+#endif
     }
-    OPL3EMU_Chip->WriteReg(reg, val);
+    WriteRegister(reg, val);
     return val;
 }
 
@@ -263,6 +377,6 @@ uint32_t OPL3EMU_SecondaryWriteData(uint32_t val)
     if(!OPL3EMU_Chip) return val;
     if(/*OPL3EMU_ADLG_CtrlEnable && */(OPL3EMU_IndexReg[OPL3EMU_SECONDARY] == 0x100+OPL3EMU_ADLG_VOLL_REG_INDEX || OPL3EMU_IndexReg[OPL3EMU_SECONDARY] == 0x100+OPL3EMU_ADLG_VOLR_REG_INDEX))
         OPL3EMU_ADLG_Volume[OPL3EMU_IndexReg[OPL3EMU_SECONDARY]-0x100-OPL3EMU_ADLG_VOLL_REG_INDEX] = val;
-    OPL3EMU_Chip->WriteReg(OPL3EMU_IndexReg[OPL3EMU_SECONDARY], val);
+    WriteRegister(OPL3EMU_IndexReg[OPL3EMU_SECONDARY], val);
     return val;
 }

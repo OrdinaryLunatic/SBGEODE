@@ -49,6 +49,7 @@ uint8_t VDMA_Read(uint16_t port);
 void VDMA_Virtualize(int channel, int enable);
 uint32_t VDMA_GetAddress(int channel);
 uint32_t VDMA_GetCounter(int channel);
+uint32_t VDMA_GetAvailable(int channel);
 int32_t VDMA_GetIndex(int channel);
 int32_t VDMA_SetIndexCounter(int channel, int32_t index, int32_t counter);
 int VDMA_GetAuto(int channel); //auto init mode
