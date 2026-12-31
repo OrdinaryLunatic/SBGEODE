@@ -19,7 +19,7 @@ def check(path, mode, route, unit):
 
     def copy(u, addr, size, data):
         src, n = a.get(a.reg(SP)+8), a.get(a.reg(SP)+12)
-        if 0x24000 <= src < 0x30000:
+        if 0xe4000 <= src < 0xf0000:
             assert allowed and allowed.pop(0) == (src, n), ('unexpected DMA read', hex(src), n)
 
     entry = a.s['DPMI_LMemcpy']
@@ -41,7 +41,7 @@ def check(path, mode, route, unit):
     out(mask, 5)
     out(mask, 1)
     idle()
-    base = 0x2a000
+    base = 0xea000
     out(ff, 0)
     out(addr, base//unit & 255)
     out(addr, base//unit >> 8 & 255)
@@ -65,12 +65,12 @@ def check(path, mode, route, unit):
     out(ff+3*unit, 2)
     a.period(5, 0)
     out(ff+2*unit, 0)
-    allowed.append((0x24000, length))
+    allowed.append((0xe4000, length))
     a.period(5, unit)
     assert not allowed and a.call('VDMA_GetCounter', ch) == (65536-288)*unit
     a.begin_pcm(unit*8, True)
     for _ in range(2):
-        allowed.append((0x24000, length))
+        allowed.append((0xe4000, length))
         a.period(5, unit)
         assert not allowed and a.call('VDMA_GetIndex', ch) == 0
     print('PASS', mode, route, unit*8, 'TC, status, masks, partial rearm, FFFF and auto-init')

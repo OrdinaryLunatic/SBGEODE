@@ -5,7 +5,7 @@
 set -euo pipefail
 export LC_ALL=C TZ=UTC
 # Test the makefile's default version, even if the shell exports VERSION.
-unset VERSION
+unset VERSION COM1_FIFO16
 root=$(cd "$(dirname "$0")/.." && pwd)
 out=$(mktemp -d "${TMPDIR:-/tmp}/sbgeode-check-XXXXXX")
 echo "Builds and logs in $out"
@@ -51,17 +51,23 @@ python3 -B -u "$root/tests/vdma_exhaust.py" "$out/fixed" | tee "$out/fixed/vdma_
 python3 -B -u "$root/tests/vdma_pairs.py" "$out/fixed" | tee "$out/fixed/vdma_pairs.log"
 python3 -B -u "$root/tests/pcm_replace.py" "$out/fixed" | tee "$out/fixed/pcm_replace.log"
 python3 -B -u "$root/tests/pcm_wrap.py" "$out/fixed" | tee "$out/fixed/pcm_wrap.log"
+python3 -B -u "$root/tests/dma_bank.py" "$out/fixed" | tee "$out/fixed/dma_bank.log"
 python3 -B -u "$root/tests/dac_period.py" "$out/fixed" | tee "$out/fixed/dac_period.log"
 python3 -B -u "$root/tests/dac_space.py" "$out/fixed" | tee "$out/fixed/dac_space.log"
 python3 -B -u "$root/tests/tsr_reconfigure.py" "$out/fixed" | tee "$out/fixed/tsr.log"
 python3 -B -u "$root/tests/amis_callback.py" "$out/fixed" | tee "$out/fixed/amis.log"
 python3 -B -u "$root/tests/irq_window.py" "$out/fixed" | tee "$out/fixed/irq_window.log"
 python3 -B -u "$root/tests/tsr_validation.py" "$out/fixed" | tee "$out/fixed/validation.log"
+python3 -B -u "$root/tests/cs5536.py" "$out/fixed" | tee "$out/fixed/cs5536.log"
 python3 -B -u "$root/tests/tsr_ports.py" "$out/fixed" | tee "$out/fixed/ports.log"
 python3 -B -u "$root/tests/tsr_environment.py" "$out/fixed" | tee "$out/fixed/environment.log"
 python3 -B -u "$root/tests/tsr_rollback.py" "$out/fixed" | tee "$out/fixed/rollback.log"
 python3 -B -u "$root/tests/tsr_audio.py" "$out/fixed" | tee "$out/fixed/audio.log"
 python3 -B -u "$root/tests/opl_midi.py" "$out/fixed" | tee "$out/fixed/opl_midi.log"
+python3 -B -u "$root/tests/irq_gap.py" "$out/fixed" | tee "$out/fixed/irq_gap.log"
+python3 -B -u "$root/tests/opl_overlap.py" "$out/fixed" | tee "$out/fixed/opl_overlap.log"
+python3 -B -u "$root/tests/sysex_busy.py" "$out/fixed" | tee "$out/fixed/sysex_busy.log"
+python3 -B -u "$root/tests/uart_tail.py" "$out/fixed" | tee "$out/fixed/uart_tail.log"
 python3 -B -u "$root/tests/vdma_ports.py" "$out/fixed" "$out/baseline" \
     | tee "$out/fixed/vdma.log"
 python3 -B -u "$root/tests/geode_eop.py" "$out/fixed" "$out/baseline" \

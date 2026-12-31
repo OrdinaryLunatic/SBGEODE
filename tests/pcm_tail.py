@@ -13,7 +13,7 @@ def check(path, mode, route):
 
     def copy(u, addr, size, data):
         src = a.get(a.reg(SP)+8)
-        if 0x24000 <= src < 0x25000:
+        if 0xe4000 <= src < 0xe5000:
             n = a.get(a.reg(SP)+12)
             assert src+n <= limit, (mode, route, bits, dma, dsp, hex(src), n, hex(limit))
             transfers.append((src, n))
@@ -28,7 +28,7 @@ def check(path, mode, route):
                              (287, 288), (288, 287), (289, 289), (575, 575), (576, 576)):
                 transfers.clear()
                 n = min(dma, dsp)
-                limit = 0x24000+n*size
+                limit = 0xe4000+n*size
                 ch, _ = a.begin_pcm(bits, False)
                 ff, cnt = (12, 3) if size == 1 else (0xd8, 0xc6)
                 for p, v in [(ff, 0), (cnt, (dma-1) & 255), (cnt, (dma-1) >> 8)]:
@@ -39,9 +39,9 @@ def check(path, mode, route):
                 a.u.mem_write(a.s['MAIN_DCx1'], bytes(8))
                 a.u.mem_write(a.s['MAIN_DCy1'], bytes(16))
                 sample = ((0x40 if signed else 0xc0) << (bits-8)).to_bytes(size, 'little')
-                a.u.mem_write(0x24000, sample*576)
+                a.u.mem_write(0xe4000, sample*576)
                 a.period(5, size if dsp <= dma else 0)
-                assert transfers == [(0x24000, n*size)], transfers
+                assert transfers == [(0xe4000, n*size)], transfers
                 assert a.call('VDMA_GetIndex', ch) == n*size
                 assert a.get('SBEMU_Pos') == (0 if dsp <= dma else n*size)
                 assert a.get('SBEMU_Started') == (dsp > dma)

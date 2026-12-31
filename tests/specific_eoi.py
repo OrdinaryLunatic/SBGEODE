@@ -6,7 +6,7 @@ from pathlib import Path
 from irq_delivery import IRQDriver, LINES, MODES, PIC, GUARD
 
 PORTS = (0x20, 0xa0)
-BASE = 0x24000
+BASE = 0xe4000
 
 
 def probe(a, mode, irq, specific):

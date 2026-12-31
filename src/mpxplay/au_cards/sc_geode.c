@@ -90,7 +90,6 @@ int GEODE_isr_context_failed(void)
 
 static pci_device_s geode_devices[] = {
  {"CS5536", 0x1022, 0x2093, 0},
- {"CS5535", 0x100b, 0x002e, 0}, /* same ACC block; not tested on hardware */
  {NULL, 0, 0, 0}
 };
 
@@ -363,6 +362,7 @@ static void GEODE_setrate(struct mpxplay_audioout_info_s *aui)
                     /GEODE_PERIODS;
  card->period_bytes-=card->period_bytes%(4*GEODE_SUBS);
  card->irq_eop=0;
+ card->eop_skipped=0;
  card->irq_eop_error=0;
  card->pointer_invalid=0;
  card->pointer_wrap_recovered=0;

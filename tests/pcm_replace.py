@@ -16,7 +16,7 @@ def check(path, mode, route, coeff):
         ch, _ = a.begin_pcm(bits, True)
         ff, addr, cnt = (12, 2, 3) if bits == 8 else (0xd8, 0xc4, 0xc6)
         cmd, fmt = (0xc6, 0) if bits == 8 else (0xb6, 16)
-        a.u.mem_write(0x24000, (b'\xe0' if bits == 8 else b'\0\x60')*288)
+        a.u.mem_write(0xe4000, (b'\xe0' if bits == 8 else b'\0\x60')*288)
         a.dsp(0x41, 0x2b, 0x11)
         a.period(5, 0)
         if action != 'play':
@@ -30,11 +30,12 @@ def check(path, mode, route, coeff):
                 for v in (1, 0):
                     a.io(mode, 0x226, v)
                 assert a.io(mode, 0x22a) == 0xaa
-            ad = 0x2a000//(bits//8)
+            # The longest 16-bit D6FFh count must still fit below 1 MiB.
+            ad = 0xe5000//(bits//8)
             for p, v in ((ff, 0), (addr, ad & 255), (addr, ad >> 8 & 255),
                          (cnt, 255), (cnt, high)):
                 a.io(mode, p, v)
-            a.u.mem_write(0x2a000, (b'\x80' if bits == 8 else b'\0\0')*288)
+            a.u.mem_write(0xe5000, (b'\x80' if bits == 8 else b'\0\0')*288)
             a.dsp(0x41, 0x2b, 0x11, cmd, fmt, 255)
             if idle:
                 a.period(5, 0)

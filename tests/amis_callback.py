@@ -7,7 +7,7 @@ from unicorn.x86_const import UC_X86_REG_CS, UC_X86_REG_DS, UC_X86_REG_GDTR
 from opl_runtime import AX, BUF, DI, IP, SI, SP, STACK, STOP
 from tsr_reconfigure import Client, DEFAULT, Resident
 
-FRAME = 0x1c000
+FRAME = 0xec000
 SIZE = 0x230
 
 
@@ -15,12 +15,12 @@ class Callback(Resident):
     def __init__(self, path):
         super().__init__(path)
         # Separate RM stack selector (base FRAME), flat data and executable CS.
-        self.put(0x190010, 0xffff, 0x00cf9b00, 0xc000ffff, 0x00409301)
+        self.put(0x190010, 0xffff, 0x00cf9b00, 0xc000ffff, 0x0040930e)
         self.set(UC_X86_REG_GDTR, (0, 0x190000, 31, 0))
         self.set(UC_X86_REG_CS, 16)
         self.u.mem_write(self.s['__djgpp_ds_alias'], b'\x08\x00')
         self.r = self.s['MAIN_TSRREG']
-        self.put(self.s['MAIN_ISR_DOSID'], 0x1500)
+        self.put(self.s['MAIN_ISR_DOSID'], 0xe500)
         for name in ('_go32_dpmi_lock_data', '__dpmi_get_protected_mode_interrupt_vector',
                      '__dpmi_allocate_real_mode_callback'):
             self.u.mem_write(self.s[name], b'\x31\xc0\xc3')
@@ -46,7 +46,7 @@ class Callback(Resident):
         r = self.r
         flags = 0xed6 | carry
         self.put(r+16, bx, 0, length, ax, 2 | (1-carry))
-        self.put(r+42, 0, 0x1c000080)
+        self.put(r+42, 0, 0xec000080)
         self.put(FRAME+0x80, 0x12345678, 0xbeef0000 | flags)
         self.set(UC_X86_REG_DS, 24)
         self.set(SI, 0x80)
@@ -57,7 +57,7 @@ class Callback(Resident):
         assert self.reg(IP) == STOP and self.reg(SP) == STACK
         assert self.reg(UC_X86_REG_DS) == 24
         self.set(UC_X86_REG_DS, 8)
-        assert self.get(r+42) == 0x12345678 and self.get(r+46) == 0x1c000086
+        assert self.get(r+42) == 0x12345678 and self.get(r+46) == 0xec000086
         result = self.get(r+32, 2)
         assert result & ~1 == flags & ~1, hex(result)
         return result & 1
@@ -65,7 +65,7 @@ class Callback(Resident):
 
 def matrix(path):
     a = Callback(path)
-    a.put(a.s['aui']+164, a.s['GEODE_sndcard_info'], 0x1a0000)
+    a.put(a.s['aui']+164, a.s['GEODE_sndcard_info'], 0xea0000)
     observed = []
     for fn in (1, 2, 3):
         for valid in (True, False):
@@ -114,13 +114,13 @@ class DosClient(Client):
         self.u.mem_write(self.s['__dpmi_int'], b'\x31\xc0\xc3')  # libc cleanup services
         self.u.mem_write(self.s['__djgpp_exception_toggle'], b'\xc3')  # no host exceptions
         # DJGPP copies the final exit stub into a 16-bit segment with two aliases.
-        self.put(0x190010, 0xffff, 0x00cf9b00, 0xc000ffff, 0x00009301,
-                 0xc000ffff, 0x00009b01)
+        self.put(0x190010, 0xffff, 0x00cf9b00, 0xc000ffff, 0x0000930e,
+                 0xc000ffff, 0x00009b0e)
         self.set(UC_X86_REG_GDTR, (0, 0x190000, 39, 0))
         self.set(UC_X86_REG_CS, 16)
-        self.put(self.s['_stubinfo'], 0x1d000)
-        self.put(0x1d022, 24)
-        self.put(0x1d028, 32)
+        self.put(self.s['_stubinfo'], 0xed000)
+        self.put(0xed022, 24)
+        self.put(0xed028, 32)
 
     def host(self, u, p, size, data):
         sp = self.reg(SP)

@@ -1,15 +1,28 @@
-SBGEODE 1.0.2 for DOS
+SBGEODE 1.0.3 for DOS
 AMD Geode LX / CS5536 AC'97
 
 MS-DOS 6.22 is the primary platform. Operation has also been confirmed
 on FreeDOS and MS-DOS 7.1.
 
-UPGRADING FROM 1.0.1
+UPGRADING FROM 1.0.2 OR 1.0.1
+
+Only AMD CS5536 AC'97 (PCI 1022:2093) is supported. CS5535 and other
+cards are no longer supported. Use /SCL before installation to check.
+Use /SC=0 or /SC=1. Remove nonzero /SCFM and /SCMPU settings.
+/MCOM=9 enables the MPU interface without serial output.
 
 Replace SBGEODE.EXE and reboot DOS before loading the new version.
 Keep your BLASTER settings. If you use SoundFont MIDI, check the voice
 limit. /VMPU and /VMPU=1 now select 128 voices. Use /VMPU=64 to cap
-playback at 64. Version 1.0.2 enforces explicit limits of 32 to 256.
+playback at 64. Since 1.0.2, the driver enforces limits
+of 32 to 256.
+
+For serial MIDI use a dedicated UART and a 38400 baud 8N1 receiver.
+Do not share that UART with a mouse, console or debugger.
+Do not enable SoundFont synthesis together with a physical MIDI port.
+Honour the MPU busy bit. The 4096-byte queue can overflow if ignored.
+Restore port readiness and let the queue drain before switching ports.
+Audio interrupts or MIDI port activity are needed to retry pending bytes.
 
 QUICK START
 
@@ -32,8 +45,8 @@ MIDI, supply a SoundFont 2 bank and install the driver with, for example,
 
 Select General MIDI at port 330h in the application. A note may use
 several voices. Dense MIDI passages can delay or cut notes short.
-While MIDI voices are active, software OPL pauses. Digital effects
-can play with either music device.
+Light melodic FM can play with MIDI. MIDI takes priority under load.
+Digital effects can play with either music device.
 
 Geode accepts /K (4000-192000 Hz) and /O (0 or 1) for compatibility
 with existing batch files. The driver reports the requested settings.
@@ -56,10 +69,13 @@ A long video BIOS call can interrupt sound during a mode change.
 
 Check ERRORLEVEL after changing resident settings. If it is 2, compare
 SBGEODE.EXE's reported settings with BLASTER in the output of SET.
-Do not repeat /R automatically.
+Do not repeat /R automatically. A failed or unconfirmed resident
+/NOVCPI request also returns 2. Check VCPI separately. Watch for a
+warning about VCPI on installation.
 
 Use SBGEODE.EXE /? for command-line help. Running SBGEODE.EXE with no
 arguments after installation reports the resident settings.
 
-The full user guide and hardware results are in README.MD.
+See README.MD for the full guide and hardware results in English and
+Russian. The Russian section follows the English guide.
 Project: https://github.com/OrdinaryLunatic/SBGEODE

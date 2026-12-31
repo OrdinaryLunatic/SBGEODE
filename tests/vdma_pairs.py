@@ -25,7 +25,7 @@ def check(path, mode, route, unit):
 
     def guard(u, pc, size, data):
         src = a.get(a.reg(SP)+8)
-        assert not 0x24000 <= src < 0x30000, ('unexpected copy', hex(src))
+        assert not 0xe4000 <= src < 0xf0000, ('unexpected copy', hex(src))
 
     entry = a.s['DPMI_LMemcpy']
     hook = a.u.hook_add(UC_HOOK_CODE, guard, None, entry, entry)
@@ -48,7 +48,7 @@ def check(path, mode, route, unit):
             io(ff, 0)
             io(cnt)  # read cannot complete an abandoned low write
         io(high, 0x12)
-        assert not available() and a.call('VDMA_GetAddress', ch) == 0x24000
+        assert not available() and a.call('VDMA_GetAddress', ch) == 0xe4000
         assert a.call('VDMA_GetIndex', ch) == length
         a.period(5, 0)
     io(ff, 0)
@@ -69,7 +69,7 @@ def check(path, mode, route, unit):
             a.call('VDMA_SetIndexCounter', ch, k*unit, (1024-k)*unit)
 
         def value(k):
-            return (1023-k if port == cnt else 0x24000//unit+k) & 65535
+            return (1023-k if port == cnt else 0xe4000//unit+k) & 65535
 
         move(0)
         io(ff, 0)

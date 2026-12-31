@@ -36,7 +36,7 @@ def rejected(path):
                FILT=[-1,3], SWAP=[-1,3], FMQ=[-1,3], VIRQ=[-1,2], NOVCPI=[-1,2],
                K=[3999,192001], MSHARE=[3,15], VMPU=[31,257], XMSLOW=[2],
                P=[-1,0xffff,0x10000,0x10300,0x10330], MCOM=[5,0xff,0x3f9,0xffff,0x10000],
-               DBG=[5,9,0x3f9,0xffff], MDBG=[3])
+               DBG=[5,9,0x3f9,0xffff], MDBG=[3], SC=[2,9], SCFM=[1], SCMPU=[1], SCL=[2])
     decimal = {'VOL','SFXVOL','FILT','SWAP','FMQ','VIRQ','NOVCPI','K','MSHARE','VMPU','XMSLOW'}
     count = 0
     for key, values in bad.items():

@@ -249,7 +249,7 @@ int32_t VDMA_SetIndexCounter(int channel, int32_t index, int32_t counter)
     // the byte pointer abandons the pair without freezing future reads.
     VDMA_Regs[base+1] = VDMA_CurCounter[channel]-1;
     VDMA_Regs[base] = VDMA_Addr[channel] + VDMA_Index[channel];
-    VDMA_PageRegs[channel] = (VDMA_Addr[channel] + VDMA_Index[channel]) >> 16;
+    // The page latch changes only on a page-port write.
     //_LOG("cur counter: %d\n", counter);
     return VDMA_Index[channel] * size;
 }
@@ -276,15 +276,18 @@ void VDMA_WriteData(int channel, uint8_t data)
         uint32_t addr = VDMA_GetAddress(channel);
         int32_t index = VDMA_GetIndex(channel);
 
-        uint32_t laddr = addr;        
-        if(addr>1024*1024)
-            laddr = DPMI_MapMemory(addr, 65536);
-
-        _LOG("dmaw: %x, %d\n", addr+index, data);
-        DPMI_LMemcpy(laddr+index, DPMI_PTR2L(&data), 1);
-
-        if(addr>1024*1024)
-            DPMI_UnmappMemory(laddr);
+        uint32_t mask = channel < 4 ? 0xffffu : 0x1ffffu;
+        uint32_t target = (addr & ~mask) | ((addr + index) & mask);
+        uint32_t page = target & ~4095u;
+        uint32_t linear = page;
+        if(page >= 0x100000)
+        {
+            linear = DPMI_MapMemory(page, 4096);
+            if(!linear) return; // Never write through a failed mapping.
+        }
+        DPMI_LMemcpy(linear + (target & 4095u), DPMI_PTR2L(&data), 1);
+        if(page >= 0x100000)
+            DPMI_UnmappMemory(linear);
         VDMA_SetIndexCounter(channel, index+1, VDMA_GetCounter(channel)-1);
     }
 }

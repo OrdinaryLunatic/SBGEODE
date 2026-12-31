@@ -135,75 +135,9 @@ typedef struct au_cardconfig_v0154_s{
  unsigned int  card_mixer_values[AU_MIXCHANS_NUM];
 }au_cardinfo_s;*/
 
-#ifdef __DOS__
-#ifdef SBEMU
-#define AU_CARDS_LINK_ISA 0
-#else
-#define AU_CARDS_LINK_ISA 1
-#endif
+// SBGEODE supports the CS5536 audio controller only.
 #define AU_CARDS_LINK_PCI 1
-#endif
-
-#ifdef MPXPLAY_WIN32
-#define AU_CARDS_LINK_WIN 1
-#endif
-
-//link low level soundcard routines
-#ifdef MPXPLAY_LINK_FULL
- #ifdef AU_CARDS_LINK_ISA
-  #define AU_CARDS_LINK_SB16    1
-  #define AU_CARDS_LINK_ESS     1
-  #define AU_CARDS_LINK_WSS     1
-  #define AU_CARDS_LINK_GUS     1
-  #define AU_CARDS_LINK_SB      1
-  //#define AU_CARDS_LINK_MIDAS  1
- #endif
- #ifdef AU_CARDS_LINK_PCI
-  #define AU_CARDS_LINK_CMI8X38 1
-  //#define AU_CARDS_LINK_CS5535  1 //Geode fork: sc_geode.c serves the CS5535/CS5536 instead (same PCI IDs)
-  #define AU_CARDS_LINK_GEODE 1
-  //#define AU_CARDS_LINK_EMU20KX 1
-  #define AU_CARDS_LINK_CTXFI 1
-  #define AU_CARDS_LINK_EMU10K1X 1
-  #define AU_CARDS_LINK_TRIDENT 1
-  #define AU_CARDS_LINK_ALS4000 1
-  #define AU_CARDS_LINK_OXYGEN 1
-  #define AU_CARDS_LINK_ALLEGRO 1
-  #define AU_CARDS_LINK_ES1371  1
-  #define AU_CARDS_LINK_ES1370  1
-  #define AU_CARDS_LINK_CS4281  1
-  #define AU_CARDS_LINK_ICH     1
-  #define AU_CARDS_LINK_IHD     1
-  #define AU_CARDS_LINK_SBLIVE  1
-  #define AU_CARDS_LINK_VIA82XX 1
-  #define AU_CARDS_LINK_YMF     1
- #endif
- #ifdef AU_CARDS_LINK_WIN
-  #define AU_CARDS_LINK_WINDSOUND 1
-  #define AU_CARDS_LINK_WINWAVOUT 1
- #endif
-#else
- #ifdef AU_CARDS_LINK_ISA
-  #define AU_CARDS_LINK_SB16    1
-  #define AU_CARDS_LINK_ESS     1
-  #define AU_CARDS_LINK_WSS     1
-  #define AU_CARDS_LINK_GUS     1
-  #define AU_CARDS_LINK_SB      1
- #endif
- #ifdef AU_CARDS_LINK_PCI
-  #define AU_CARDS_LINK_CMI8X38 1
-  #define AU_CARDS_LINK_CS5535  1
-  #define AU_CARDS_LINK_EMU20KX 1
-  #define AU_CARDS_LINK_ES1371  1
-  #define AU_CARDS_LINK_ES1370  1
-  #define AU_CARDS_LINK_CS4281  1
-  #define AU_CARDS_LINK_ICH     1
-  #define AU_CARDS_LINK_IHD     1
-  #define AU_CARDS_LINK_SBLIVE  1
-  #define AU_CARDS_LINK_VIA82XX 1
-  #define AU_CARDS_LINK_YMF     1
- #endif
-#endif
+#define AU_CARDS_LINK_GEODE 1
 
 typedef struct mpxplay_audioout_info_s{
  short *pcm_sample;

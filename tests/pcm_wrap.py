@@ -9,7 +9,7 @@ from opl_runtime import SP, UC_HOOK_CODE
 def check(path, mode, route):
     a = Change(path, 5)
     a.mode(mode, route)
-    base = 0x24000
+    base = 0xe4000
     reads = []
 
     def copy(u, addr, size, data):

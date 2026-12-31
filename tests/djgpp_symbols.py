@@ -19,10 +19,10 @@ def symbols(path):
              [('t','OPL3EMU_Init'), ('d','MAIN_Options'), ('b','MAIN_SbemuExtFun')]}
     sym = {k: v+delta[section[k]] for k,v in local.items()}
     for name in ('SBEMU_Init','VDMA_GetCounter','HDPMIPT_Install_IOPortTrap',
-                 'QEMM_Install_IOPortTrap','tsfrenderer','malloc','sbrk'):
+                 'QEMM_Install_IOPortTrap','malloc','sbrk'):
         assert public[name] == sym[name], name
     # LTO can make these local after unrelated changes in another file.
-    for name in ('aui','MAIN_Interrupt.part.0','MAIN_InvokeIRQ'):
+    for name in ('tsfrenderer','aui','MAIN_Interrupt.part.0','MAIN_InvokeIRQ'):
         assert name in sym and public.get(name,sym[name]) == sym[name], name
     sym.update(public)
     return sym

@@ -45,7 +45,7 @@ get_com_port_address(int portno)
 }
 
 void
-ser_print_com_ports()
+ser_print_com_ports(void)
 {
     for (int n = 1; n <= 4; n++) {
         printf("COM%d: %4.4x\n", n, get_com_port_address(n));
@@ -89,8 +89,10 @@ int ser_setup(int stype, unsigned int sdev)
     return 0;
 }
 
+static void new_line(bool midi);
 void ser_configure(int stype, unsigned int iobase)
 {
+    new_line(stype == SBEMU_SERIAL_TYPE_MIDI);
     if (stype == SBEMU_SERIAL_TYPE_MIDI)
         midi_iobase = iobase;
     else
@@ -115,38 +117,199 @@ void ser_configure(int stype, unsigned int iobase)
 
 }
 
-void
-ser_putbyte(int c)
+#ifndef SBGEODE_VERIFIED_COM1
+#define SBGEODE_VERIFIED_COM1 0
+#endif
+/* Single-CPU DOS serial output. Only THRE permits retiring a byte. */
+#ifndef MIDI_CAP
+#define MIDI_CAP 4096u
+#endif
+#define LOG_CAP 256u
+_Static_assert((MIDI_CAP & (MIDI_CAP-1))==0 && MIDI_CAP>=2, "ring size");
+struct txq {
+    unsigned head,tail,peak,sent,lost,polls,live;
+};
+static struct txq mt,dt;
+static unsigned char midi_buf[MIDI_CAP],dbg_buf[LOG_CAP];
+static unsigned timed_out,stopped,orphan,assist_cap,assist_max;
+#ifndef HOST_TX
+static inline unsigned tx_enter(void)
 {
-  if (midi_iobase == 0) { // HW MIDI only
-        return;
-    }
-
-    while((inp(midi_iobase | UART_LSTAT) & LST_TRIG_EMPTY) == 0);
-    outp(midi_iobase | UART_DATA, c);
+    unsigned f;
+    __asm__ __volatile__("pushfl; popl %0; cli":"=r"(f)::"memory","cc");
+    return f;
 }
-
-static void
-ser_putchar(int c)
+static inline void tx_leave(unsigned f)
 {
-    if (c == '\n') {
-        ser_putchar('\r');
-    }
-
-    while((inp(dbg_iobase | UART_LSTAT) & LST_TRIG_EMPTY) == 0);
-    outp(dbg_iobase | UART_DATA, c);
+    if(f&512) __asm__ __volatile__("sti":::"memory");
+    else __asm__ __volatile__("":::"memory");
 }
-
-bool
-ser_puts(const char *s)
+static inline unsigned tx_clock(void)
 {
-    if (dbg_iobase == 0) {
-        return false;
+    unsigned t;
+    __asm__ __volatile__("rdtsc":"=a"(t)::"edx","memory");
+    return t;
+}
+#endif
+static inline unsigned depth(const struct txq *q) { return q->head-q->tail; }
+/* Requires exclusive ownership and separate physical qualification of
+ * this COM1. IIR alone cannot establish TX depth. Never program FCR/IER. */
+static bool qualified_tx(unsigned base,unsigned lcr)
+{
+#if SBGEODE_VERIFIED_COM1
+    return base==0x3f8 && lcr==3 && inp(base|1)==0 &&
+           inp(base|2)==0xc1;
+#else
+    (void)base;
+    (void)lcr;
+    return false;
+#endif
+}
+static void pump(struct txq *q,unsigned base,unsigned char *buf,unsigned mask,bool allow_packet)
+{
+    for(unsigned n=0;n<2 && depth(q);++n) {
+        unsigned s=inp(base|UART_LSTAT);
+        ++q->polls;
+        if(s==255 || !(s&LST_TRIG_EMPTY)) break;
+        /* THRE was observed under CLI. At most one packet, even when
+         * the model reports another THRE immediately after the last OUT. */
+        unsigned count=depth(q);
+        /* OUT to offset 0 addresses the divisor, not THR, under DLAB.
+         * Never retire bytes in that state, even for a single byte. */
+        unsigned lcr=inp(base|UART_LCTL);
+        if(lcr & LCTL_DLAB) break;
+        bool packet=allow_packet && n==0 && count>=2 && qualified_tx(base,lcr);
+        if(!packet) count=1;
+        else if(count>16) count=16;
+        do {
+            outp(base,buf[q->tail & mask]);
+            ++q->tail;
+            ++q->sent;
+        } while(--count);
+        q->live=1;
+        if(packet) break;
     }
-
-    while(*s) {
-        ser_putchar(*s++);
+}
+static void midi_drain(void) { pump(&mt,midi_iobase,midi_buf,MIDI_CAP-1,true); }
+static void push(struct txq *q,unsigned char *buf,unsigned mask,unsigned char v)
+{
+    buf[q->head & mask]=v;
+    ++q->head;
+    if(depth(q)>q->peak) q->peak=depth(q);
+}
+void ser_putbyte(int c)
+{
+    if(!midi_iobase) return;
+    unsigned f=tx_enter();
+    c &= 255;
+    if(depth(&mt)==MIDI_CAP) midi_drain();
+    /* After overflow, do not continue with a possibly stale running status.
+     * Preserve real-time and EOX if there is space, resume data on status. */
+    if(depth(&mt)==MIDI_CAP || (orphan && c<128)) {
+        ++mt.lost;
+        /* Losing a clock, transport pulse or active sensing alone cannot
+         * invalidate a partially transmitted message or running status.
+         * Never undo an earlier loss. Keep guarding reset and reserved codes. */
+        if(c!=0xf8 && c!=0xfa && c!=0xfb && c!=0xfc && c!=0xfe)
+            orphan=1;
+    } else {
+        if(c>=128 && c<0xf7) orphan=0;
+        push(&mt,midi_buf,MIDI_CAP-1,c);
     }
-
+    midi_drain();
+    tx_leave(f);
+}
+/* One bounded opportunity on the last write. Stop retrying a stuck line
+ * until a real OUT advances the queue. Never enable IF in the polling loop. */
+void ser_assist(unsigned mhz)
+{
+    if(!mhz || !depth(&mt) || (timed_out && stopped==mt.sent)) return;
+    unsigned start=tx_clock(),n=0,old=mt.sent;
+    timed_out=0;
+    for(;;) {
+        unsigned s=inp(midi_iobase|UART_LSTAT);
+        ++n;
+        if(s!=255 && (s&LST_TRIG_EMPTY)) {
+            unsigned f=tx_enter();
+            midi_drain();
+            tx_leave(f);
+            break;
+        }
+        if(s==255 || n==4096 || tx_clock()-start>=275u*mhz) {
+            timed_out=1;
+            stopped=old;
+            ++assist_cap;
+            break;
+        }
+    }
+    if(n>assist_max) assist_max=n;
+}
+bool ser_busy(void)
+{
+    if(!midi_iobase) return false;
+    unsigned f=tx_enter();
+    midi_drain();
+    bool busy=depth(&mt)>=2;
+    tx_leave(f);
+    return busy;
+}
+void ser_service(void)
+{
+    if(!depth(&mt) && !depth(&dt)) return;
+    unsigned f=tx_enter();
+    midi_drain();
+    pump(&dt,dbg_iobase,dbg_buf,LOG_CAP-1,false);
+    tx_leave(f);
+}
+static bool idle(unsigned base,const struct txq *q)
+{
+    if(!base || !q->live) return true;
+    unsigned s=inp(base|UART_LSTAT);
+    return s!=255 && (s&0x40);
+}
+bool ser_can_change(unsigned midi,bool route,bool debug)
+{
+    if((route || midi!=midi_iobase) && depth(&mt)) return false;
+    return (midi==midi_iobase || idle(midi_iobase,&mt)) &&
+           (!debug || idle(dbg_iobase,&dt));
+}
+static void new_line(bool midi)
+{
+    if(midi) mt.live=timed_out=orphan=0;
+    else { dt.lost+=depth(&dt); dt.tail=dt.head; dt.live=0; }
+}
+bool ser_puts(const char *s)
+{
+    if(!dbg_iobase) return false;
+    for(unsigned n=0;n<LOG_CAP && *s;++n,++s) {
+        unsigned f=tx_enter(),cr=(*s=='\n');
+        if(depth(&dt)+1+cr<=LOG_CAP) {
+            if(cr) push(&dt,dbg_buf,LOG_CAP-1,'\r');
+            push(&dt,dbg_buf,LOG_CAP-1,*s);
+        } else dt.lost+=1+cr;
+        tx_leave(f);
+    }
+    unsigned f=tx_enter();
+    pump(&dt,dbg_iobase,dbg_buf,LOG_CAP-1,false);
+    tx_leave(f);
     return true;
+}
+unsigned ser_metric(unsigned i)
+{
+    switch(i) {
+    case 0:return mt.head;
+    case 1:return mt.sent;
+    case 2:return mt.peak;
+    case 3:return mt.lost;
+    case 4:return depth(&mt);
+    case 5:return mt.polls;
+    case 6:return assist_max;
+    case 7:return assist_cap;
+    case 8:return orphan;
+    case 9:return timed_out;
+    case 10:return dt.lost;
+    case 11:return dt.sent;
+    case 12:return depth(&dt);
+    default:return 0;
+    }
 }

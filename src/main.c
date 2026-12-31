@@ -47,7 +47,7 @@ PROGNAME = "SBEMU";
 
 
 #ifndef MAIN_SBEMU_VER
-#define MAIN_SBEMU_VER "1.0.2"
+#define MAIN_SBEMU_VER "1.0.3"
 #endif
 #ifndef GEODE_AUTHOR
 #define GEODE_AUTHOR "OrdinaryLunatic"
@@ -123,10 +123,10 @@ static int MAIN_LastPCMFormat;
 static int MAIN_OPLTail = 0; //samples left to generate after the last key-on
 
 /* Geode: ISR cost telemetry in TSC cycles (read through the multiplex call).
-   Counters wrap at 32 bits and are only updated from MAIN_Interrupt(). */
+   Selector 0Dh exposes the low 32 bits. Keep the full count for the mean. */
 static uint32_t MAIN_IsrMax = 0;
 static uint64_t MAIN_IsrSum = 0;     //cycles, 64 bit (32 bit wrapped after ~40 min)
-static uint32_t MAIN_IsrCount = 0;
+static uint64_t MAIN_IsrCount = 0;
 static inline uint32_t MAIN_TSC(void)
 {
     uint32_t lo, hi;
@@ -400,6 +400,7 @@ static uint32_t MAIN_DMA_Size = 0;
 static uint32_t MAIN_DMA_MappedAddr = 0;
 static uint8_t MAIN_QEMM_Present = 0;
 static uint8_t MAIN_HDPMI_Present = 0;
+static int MAIN_CPUMHz;
 static uint8_t MAIN_InINT;
 static volatile uint32_t MAIN_VirtualIRQCount;
 #define MAIN_ININT_PM 0x01
@@ -561,8 +562,11 @@ static uint32_t MAIN_MPU_330(uint32_t port, uint32_t val, uint32_t out)
     if (mpu401_aui.mpu401 && mpu401_aui.card_handler->card_mpu401_write)
       mpu401_aui.card_handler->card_mpu401_write(&mpu401_aui, 0, (uint8_t)(val & 0xff));
     ser_putbyte((int)(val & 0xff));
-    return 0;
+    if(!MAIN_InINT) ser_assist(MAIN_CPUMHz);
+    return val; // OUT must preserve AL for the next guest instruction.
   } else {
+    // A final ACK read can be the last MPU access after Note Off.
+    (void)ser_busy(); // bounded TX service without waiting for THRE
     uint8_t val, hwval, hwval_valid = 0;
     if (mpu401_aui.mpu401 && mpu401_aui.card_handler->card_mpu401_read) {
       hwval = mpu401_aui.card_handler->card_mpu401_read(&mpu401_aui, 0);
@@ -599,6 +603,8 @@ static uint32_t MAIN_MPU_331(uint32_t port, uint32_t val, uint32_t out)
   }
 #endif
   if (out) {
+    // Reset / enter UART must not abandon a pending external byte.
+    (void)ser_busy();
     if (mpu401_aui.mpu401 && mpu401_aui.card_handler->card_mpu401_write)
       mpu401_aui.card_handler->card_mpu401_write(&mpu401_aui, 1, (uint8_t)(val & 0xff));
     if (val == 0xff) { // Reset
@@ -612,18 +618,15 @@ static uint32_t MAIN_MPU_331(uint32_t port, uint32_t val, uint32_t out)
 #endif
       mpu_state = 2;
     }
-    return 0;
+    return val; // OUT must preserve AL for the next guest instruction.
   }
+  const uint8_t tx_busy = ser_busy() ? 0x40 : 0;
   if (mpu401_aui.mpu401 && mpu401_aui.card_handler->card_mpu401_read) {
     uint8_t hwval = mpu401_aui.card_handler->card_mpu401_read(&mpu401_aui, 1);
     if (!mpu401_aui.mpu401_softread)
-      return hwval;
+      return hwval | tx_busy;
   }
-  if ((mpu_state & 3) == 0) {
-    return 0x80;
-  } else {
-    return 0;
-  }
+  return ((mpu_state & 3) == 0 ? 0x80 : 0) | tx_busy;
 }
 
 static QEMM_IODT MAIN_MPUIODT[2] =
@@ -792,13 +795,13 @@ struct MAIN_OPT
 
     "/K", "Requested rate (4000-192000 Hz). Geode always outputs 48000 Hz", 22050, MAIN_SETCMD_BASE10,
     "/FIXTC", "Fix time constant to match 11/22/44 kHz sample rate", TRUE, 0,
-    "/SCL", "List installed sound cards", 0, MAIN_SETCMD_HIDDEN,
-    "/SCFM", "Select FM(OPL) sound card index in list (/SCL)", 0, MAIN_SETCMD_HIDDEN|MAIN_SETCMD_BASE10,
-    "/SCMPU", "Select MPU-401 sound card index in list (/SCL)", 0, MAIN_SETCMD_HIDDEN|MAIN_SETCMD_BASE10,
-    "/SC", "Select sound card index in list (/SCL)", 0, MAIN_SETCMD_HIDDEN|MAIN_SETCMD_BASE10,
+    "/SCL", "List the CS5536 controller before installation", 0, MAIN_SETCMD_HIDDEN,
+    "/SCFM", "Reserved (0 only, use software OPL)", 0, MAIN_SETCMD_HIDDEN|MAIN_SETCMD_BASE10,
+    "/SCMPU", "Reserved (0 only, use /MCOM or /VMPU)", 0, MAIN_SETCMD_HIDDEN|MAIN_SETCMD_BASE10,
+    "/SC", "CS5536 selection (0=auto, 1=first)", 0, MAIN_SETCMD_HIDDEN|MAIN_SETCMD_BASE10,
     "/R", "Reset sound card driver", 0, MAIN_SETCMD_HIDDEN,
     "/P", "MPU-401 IO base (0=off, 1-FFFEh) [*]", 0x330, 0,
-    "/MCOM", "MIDI output (0=off, 1-4=COM, 9=HW MPU, or 8-aligned base 100h-FFF8h)", 9, 0,
+    "/MCOM", "MIDI output (0=off, 1-4=COM, 9=MPU interface without serial output, or 8-aligned base 100h-FFF8h)", 9, 0,
     "/COML", "List installed COM ports", 0, MAIN_SETCMD_HIDDEN,
 #if MPU_DEBUG
     "/MDBG", "Enable MPU-401 debugging (0 to disable, 1 or 2 to enable)", 0, 0,
@@ -884,7 +887,6 @@ static int MAIN_SB_DSPVersion[] =
 /* Geode: FM synthesis at the card rate (48 kHz) is the largest part of the audio
    interrupt. Below about 450 MHz it is rendered at half rate and interpolated
    (/FMQ=0 decides from the measured CPU clock, 1 and 2 force it). */
-static int MAIN_CPUMHz;
 #ifndef MAIN_BIOS_TICKS
 #define MAIN_BIOS_TICKS() _farpeekl(_dos_ds, 0x46c)
 #endif
@@ -912,6 +914,7 @@ static int MAIN_CalibrateCPU(void)
     }
     return 0;
 }
+static unsigned MAIN_FMHoldoff;
 static BOOL MAIN_InitOPL(int samplerate, int quality)
 {
     // Calibration belongs to foreground installation. Never wait for IRQ0 here.
@@ -919,6 +922,7 @@ static BOOL MAIN_InitOPL(int samplerate, int quality)
     if(MAIN_CPUMHz <= 0 || !OPL3EMU_Init(samplerate, half, MAIN_CPUMHz))
         return FALSE;
     MAIN_OPLTail = 0;
+    MAIN_FMHoldoff = 0;
     QEMM_ResetOPL(fm_aui.fm != 0);
     return TRUE;
 }
@@ -982,6 +986,11 @@ static enum EOption MAIN_InvalidOption(const struct MAIN_OPT* opt, BOOL resident
     if(dma != 0 && dma != 1 && dma != 3) return OPT_DMA;
     if((unsigned)hdma > 7 || (resident && hdma < 5 && hdma != dma)) return OPT_HDMA;
     if(opt[OPT_TYPE].value < 1 || opt[OPT_TYPE].value > 6) return OPT_TYPE;
+    // Preserve the option layout for the existing AMIS clients.
+    if((unsigned)opt[OPT_SC].value > 1) return OPT_SC;
+    if(opt[OPT_SCFM].value) return OPT_SCFM;
+    if(opt[OPT_SCMPU].value) return OPT_SCMPU;
+    if((unsigned)opt[OPT_SCLIST].value > 1) return OPT_SCLIST;
     if((unsigned)opt[OPT_RESET].value > 1) return OPT_RESET;
     if((unsigned)opt[OPT_OUTPUT].value > 1) return OPT_OUTPUT;
     if((unsigned)opt[OPT_VOL].value > SBEMU_VOLUME_MAX) return OPT_VOL;
@@ -1014,7 +1023,7 @@ static enum EOption MAIN_InvalidOption(const struct MAIN_OPT* opt, BOOL resident
 static BOOL MAIN_MidiConflict(const struct MAIN_OPT* opt)
 {
     int com = opt[OPT_MPUCOMPORT].value;
-    return opt[OPT_VMPU_VOICES].value && (opt[OPT_SCMPU].value || (com && com != 9));
+    return opt[OPT_VMPU_VOICES].value && com && com != 9;
 }
 #endif
 
@@ -1182,7 +1191,9 @@ MAIN_Print_Enabled_Newline(bool enabled)
 //src/DEV.ASM IoctlWrite): IOCTL write 15 to EMMXXXX0 (EMMQXXX0 with NOEMS), 0FFh = leave unchanged. Only the VCPI API
 //(DE00h-DE0Bh) is refused; the DE0Ch mode switch of an already loaded HDPMI keeps working.
 //DOS/32A always tries VCPI first and PMODE/W does by default: under VCPI their port I/O cannot be trapped.
-//Returns the previous state (0=VCPI on, 1=off) or -1 if no Jemm. Plain DOS calls: not for the TSR interrupt.
+// Keep a rollback target even if the host loses the reply after writing.
+static int MAIN_PreviousNoVCPI = -1;
+// Return previous state (0=on, 1=off), or -1 for failure or uncertain result. Plain DOS calls: not for the TSR interrupt.
 static int
 MAIN_JemmSetNoVCPI(int novcpi)
 {
@@ -1193,7 +1204,8 @@ MAIN_JemmSetNoVCPI(int novcpi)
     uint16_t seg = (uint16_t)dosmem;
     uint32_t lin = (uint32_t)seg << 4;
     int prev = -1;
-    for(int n = 0; n < 2 && prev < 0; ++n)
+    BOOL attempted = FALSE;
+    for(int n = 0; n < 2 && !attempted && prev < 0; ++n)
     {
         DPMI_REG r = {0};
         DPMI_LMemcpy(lin, DPMI_PTR2L((void*)devices[n]), 9);
@@ -1210,7 +1222,7 @@ MAIN_JemmSetNoVCPI(int novcpi)
         r.w.ax = 0x4402; r.w.bx = handle; r.w.cx = 6; r.w.ds = seg; r.w.dx = 16;
         BOOL jemm = DPMI_CallRealModeINT(0x21, &r) == 0 && !(r.w.flags&CPU_CFLAG);
         DPMI_LMemcpy(DPMI_PTR2L(buf), lin+16, 6);
-        jemm = jemm && buf[0] == 0x28 && buf[1] == 0;
+        jemm = jemm && r.w.ax == 6 && buf[0] == 0x28 && buf[1] == 0;
         if(jemm)
         {
             memset(buf, 0, sizeof(buf));
@@ -1218,18 +1230,30 @@ MAIN_JemmSetNoVCPI(int novcpi)
             DPMI_LMemcpy(lin+16, DPMI_PTR2L(buf), sizeof(buf));
             memset(&r, 0, sizeof(r));
             r.w.ax = 0x4402; r.w.bx = handle; r.w.cx = sizeof(buf); r.w.ds = seg; r.w.dx = 16;
-            int oldstate = 0;
-            if(DPMI_CallRealModeINT(0x21, &r) == 0 && !(r.w.flags&CPU_CFLAG))
+            if(DPMI_CallRealModeINT(0x21, &r) == 0 && !(r.w.flags&CPU_CFLAG) && r.w.ax == sizeof(buf))
             {
                 DPMI_LMemcpy(DPMI_PTR2L(buf), lin+16, sizeof(buf));
-                oldstate = buf[3] ? 1 : 0;
+                int oldstate = buf[3] ? 1 : 0;
+                const uint8_t update[5] = {15, 0xFF, 0xFF, (uint8_t)(novcpi ? 1 : 0), 0xFF}; //EMMDEV_UPDATE: VME, A20, VCPI, PGE
+                DPMI_LMemcpy(lin+16, DPMI_PTR2L((void*)update), sizeof(update));
+                memset(&r, 0, sizeof(r));
+                r.w.ax = 0x4403; r.w.bx = handle; r.w.cx = sizeof(update); r.w.ds = seg; r.w.dx = 16;
+                attempted = TRUE;
+                if(novcpi && !oldstate) MAIN_PreviousNoVCPI = 0;
+                if(DPMI_CallRealModeINT(0x21, &r) == 0 && !(r.w.flags&CPU_CFLAG) && r.w.ax == sizeof(update))
+                {
+                    memset(buf, 0, sizeof(buf));
+                    buf[0] = 6;
+                    DPMI_LMemcpy(lin+16, DPMI_PTR2L(buf), sizeof(buf));
+                    memset(&r, 0, sizeof(r));
+                    r.w.ax = 0x4402; r.w.bx = handle; r.w.cx = sizeof(buf); r.w.ds = seg; r.w.dx = 16;
+                    if(!DPMI_CallRealModeINT(0x21, &r) && !(r.w.flags&CPU_CFLAG) && r.w.ax == sizeof(buf))
+                    {
+                        DPMI_LMemcpy(DPMI_PTR2L(buf), lin+16, sizeof(buf));
+                        if(!!buf[3] == !!novcpi) prev = oldstate;
+                    }
+                }
             }
-            const uint8_t update[5] = {15, 0xFF, 0xFF, (uint8_t)(novcpi ? 1 : 0), 0xFF}; //EMMDEV_UPDATE: VME, A20, VCPI, PGE
-            DPMI_LMemcpy(lin+16, DPMI_PTR2L((void*)update), sizeof(update));
-            memset(&r, 0, sizeof(r));
-            r.w.ax = 0x4403; r.w.bx = handle; r.w.cx = sizeof(update); r.w.ds = seg; r.w.dx = 16;
-            if(DPMI_CallRealModeINT(0x21, &r) == 0 && !(r.w.flags&CPU_CFLAG))
-                prev = oldstate;
         }
         memset(&r, 0, sizeof(r));
         r.w.ax = 0x3E00; r.w.bx = handle; //close
@@ -1309,7 +1333,7 @@ static BOOL MAIN_AudioStarted;
 static uint16_t MAIN_PICOriginalMask, MAIN_PICChangedBits;
 static BOOL MAIN_PCIInterruptWasDisabled;
 #define MAIN_PCI_INTX_DISABLE (1u << 10)
-static int MAIN_PreviousNoVCPI = -1;
+
 
 static struct
 {
@@ -1435,10 +1459,11 @@ static void MAIN_Cleanup(void)
 
     if(MAIN_PreviousNoVCPI == 0)
     {
-        MAIN_JemmSetNoVCPI(0);
+        if(MAIN_JemmSetNoVCPI(0) < 0)
+            MAIN_CPrintf(LIGHTRED, "JEMM VCPI restore failed or unconfirmed.\n");
         MAIN_PreviousNoVCPI = -1;
     }
-    if(MAIN_DMA_MappedAddr > 1024*1024)
+    if(MAIN_DMA_MappedAddr && MAIN_DMA_Addr >= 1024*1024)
     {
         DPMI_UnmappMemory(MAIN_DMA_MappedAddr);
         MAIN_DMA_MappedAddr = 0;
@@ -1912,8 +1937,10 @@ static int MAIN_Install(BOOL enableRM, BOOL enablePM)
     if(MAIN_Options[OPT_NOVCPI].value)
     {
         printf("VCPI off for DOS extenders (JEMM): ");
-        MAIN_PreviousNoVCPI = MAIN_JemmSetNoVCPI(1);
-        MAIN_Print_Enabled_Newline(MAIN_PreviousNoVCPI >= 0);
+        if(MAIN_JemmSetNoVCPI(1) >= 0)
+            MAIN_Print_Enabled_Newline(TRUE);
+        else
+            MAIN_CPrintf(LIGHTRED, "JEMM VCPI update failed or unconfirmed. Check VCPI separately.\n");
     }
 
     if(MAIN_XMSHoldKB)
@@ -1942,6 +1969,9 @@ int main(int argc, char* argv[])
     MAIN_CPrintf(WHITE, "Sound Blaster emulation on AMD Geode LX / CS5536 for DOS.\r\n");
     MAIN_CPrintf(LIGHTGRAY, "Based on %s by crazii (https://github.com/crazii/SBEMU).\r\n", PROGNAME);
     MAIN_CPrintf(LIGHTGRAY, "Based on MPXPlay (drivers) and DOSBox (OPL-3 emulation).\r\n");
+#if SBGEODE_VERIFIED_COM1
+    printf("COM1 FIFO16 build. Use only with a verified 16-byte TX FIFO.\n");
+#endif
     printf("\n");
 
     if((argc == 2 && stricmp(argv[1],"/?") == 0))
@@ -2097,12 +2127,12 @@ int main(int argc, char* argv[])
 
 #if SBEMU_VMPU
 
-    //HW MPU is the default, if VMPU being set, override HW MPU. othewise error.
+    // A serial MPU route and software MIDI cannot be selected together.
     //should be checked before MAIN_TSR_InstallationCheck
     if(MAIN_MidiConflict(MAIN_Options))
     {
-        MAIN_CPrintf(RED, "Conflict settings: %s with %s or %s.\n", 
-            MAIN_Options[OPT_VMPU_VOICES].option, MAIN_Options[OPT_SCMPU].option, MAIN_Options[OPT_MPUCOMPORT].option);
+        MAIN_CPrintf(RED, "Conflicting settings: %s and %s.\n",
+            MAIN_Options[OPT_VMPU_VOICES].option, MAIN_Options[OPT_MPUCOMPORT].option);
         return -1;
     }
     if(!MAIN_Options[OPT_VMPU_SF].value) //NULL="/VMSF"
@@ -2149,10 +2179,6 @@ int main(int argc, char* argv[])
 
     if(MAIN_Options[OPT_SCLIST].value)
         aui.card_controlbits |= AUINFOS_CARDCNTRLBIT_TESTCARD; //note: this bit will make aui.card_handler == NULL and quit.
-    if(MAIN_Options[OPT_SCFM].value)
-        aui.card_select_index_fm = MAIN_Options[OPT_SCFM].value;
-    if(MAIN_Options[OPT_SCMPU].value)
-        aui.card_select_index_mpu401 = MAIN_Options[OPT_SCMPU].value;
     if(MAIN_Options[OPT_SC].value)
         aui.card_select_index = MAIN_Options[OPT_SC].value;
     aui.card_select_config = MAIN_Options[OPT_OUTPUT].value;
@@ -2412,20 +2438,72 @@ static int MAIN_DirectPCM(int space)
     return frames;
 }
 
+#if SBEMU_VMPU
+// The existing stereo signal already includes any PCM effects. Render
+// FM once, preserve the solo gain, and scale both sides by the same factor
+// only when the sum would clip. No allocation or floating point in this mix.
+static void MAIN_MixFM(int samples, int held, int ml, int mr, int vl, int vr)
+{
+    OPL3EMU_GenSamples(MAIN_OPLPCM, samples);
+    if(!OPL3EMU_GetMode())
+        cv_channels_1_to_n(MAIN_OPLPCM, samples, 2, SBEMU_BITS/8);
+    int audible = 0, peak = 32767;
+    for(int i = 0; i < samples*2; ++i)
+    {
+        int x = MAIN_OPLPCM[i];
+        audible |= x;
+        x = (x + x*SBEMU_OPL_VOLUME_AMPLICATION/2) * SBEMU_OPL_RATIO;
+        x = x * ((i&1) ? mr : ml)/256 * ((i&1) ? vr : vl)/256;
+        MAIN_OPLPCM[i] = MAIN_Sat16(x);
+        int sum = MAIN_PCM[i] + MAIN_OPLPCM[i];
+        int mag = sum < 0 ? -sum-1 : sum;
+        if(mag > peak) peak = mag;
+    }
+    if(!held) MAIN_OPLTail = audible ? MAIN_OPLTail - samples : 0;
+    int gain = (32767 * 16384) / peak;
+    for(int i = 0; i < samples*2; ++i)
+        MAIN_PCM[i] = (int16_t)(((MAIN_PCM[i] + MAIN_OPLPCM[i]) * gain) >> 14);
+}
+#endif
+
+// One address register wraps inside a fixed 64 KiB (byte) or 128 KiB
+// (word) bank. The DSP block and the auto-init count have independent ends.
+static inline void MAIN_DMARead(uint32_t dst, uint32_t offset, unsigned bytes)
+{
+    offset &= MAIN_DMA_Size - 1;
+    unsigned first = min(bytes, MAIN_DMA_Size - offset);
+    DPMI_LMemcpy(dst, MAIN_DMA_MappedAddr + offset, first);
+    if(first < bytes)
+        DPMI_LMemcpy(dst + first, MAIN_DMA_MappedAddr, bytes - first);
+}
+
 static void MAIN_Interrupt()
 {
     if(!(aui.card_infobits&AUINFOS_CARDINFOBIT_PLAYING))
+    {
+        // A claimed card interrupt can still retire the final queued bytes.
+        ser_service();
         return;
+    }
     uint32_t isr_t0 = MAIN_TSC();
+    ser_service();
 #if SBEMU_VMPU
     {   //Geode: measure the buffer period in TSC cycles (CPU speed independent) as
         //the minimum of 32-period averages; ISR time budget of the VMPU is derived from it
         static uint32_t last_t0, blk_sum, period_est;
-        static int blk_n;
+        static int blk_n, have_t0;
+        const uint32_t nominal = 6000u * MAIN_CPUMHz;
         uint32_t d = isr_t0 - last_t0;
         last_t0 = isr_t0;
-        if(d > 60000000UL) {blk_n = 0; blk_sum = 0;} //idle gap or first call
-        else if(d > 0)
+        // Do not budget a firmware/video stall or a catch-up interrupt
+        // as synthesis time. Keep the last estimate across a discontinuity.
+        if(!have_t0 || d < nominal/2 || d >= 2*nominal)
+        {
+            have_t0 = 1;
+            blk_n = 0;
+            blk_sum = 0;
+        }
+        else
         {
             blk_sum += d;
             if(++blk_n >= 32)
@@ -2437,7 +2515,7 @@ static void MAIN_Interrupt()
             }
         }
         if(VMPU_ENABLED)
-            VMPU_BeginPeriod(isr_t0, period_est);
+            VMPU_BeginPeriod(isr_t0, period_est ? min(period_est, nominal) : nominal);
     }
 #endif
 
@@ -2557,25 +2635,24 @@ static void MAIN_Interrupt()
                 MAIN_LastSBRate = SB_Rate;
                 MAIN_LastPCMFormat = format;
             }
-            if(MAIN_DMA_MappedAddr != 0
-             && !(DMA_Addr >= MAIN_DMA_Addr && DMA_Addr+DMA_Index+DMA_Count <= MAIN_DMA_Addr+MAIN_DMA_Size))
+            unsigned span = dma < 4 ? 65536u : 131072u;
+            uint32_t bank = DMA_Addr & ~(span - 1);
+            if(bank != MAIN_DMA_Addr || span != MAIN_DMA_Size ||
+               (bank >= 0x100000 && !MAIN_DMA_MappedAddr))
             {
-                if(MAIN_DMA_MappedAddr > 1024*1024)
+                if(MAIN_DMA_MappedAddr && MAIN_DMA_Addr >= 0x100000)
                     DPMI_UnmappMemory(MAIN_DMA_MappedAddr);
-                MAIN_DMA_MappedAddr = 0;
+                MAIN_DMA_Addr = bank;
+                MAIN_DMA_Size = span;
+                MAIN_DMA_MappedAddr = bank < 0x100000 ? bank : DPMI_MapMemory(bank, span);
             }
-            if(MAIN_DMA_MappedAddr == 0)
-            {
-                MAIN_DMA_Addr = DMA_Addr&~0xFFF;
-                MAIN_DMA_Size = align(max(DMA_Addr-MAIN_DMA_Addr+DMA_Index+DMA_Count, 64*1024*2), 4096);
-                MAIN_DMA_MappedAddr = (DMA_Addr+DMA_Index+DMA_Count <= 1024*1024) ? (DMA_Addr&~0xFFF) : DPMI_MapMemory(MAIN_DMA_Addr, MAIN_DMA_Size);
-            }
-            //_LOG("DMA_ADDR:%x, %x, %x\n",DMA_Addr, MAIN_DMA_Addr, MAIN_DMA_MappedAddr);
+            // Linear zero is valid for conventional memory only.
+            BOOL accessible = bank < 0x100000 || MAIN_DMA_MappedAddr != 0;
 
             int count = samples-pos;
-            BOOL resample = TRUE; //don't resample if sample rates are close
+            BOOL resample = TRUE; // bypass only for identical rates
             const int want = count; //output frames still needed this interrupt
-            if(SB_Rate < aui.freq_card-50 || SB_Rate > aui.freq_card+50)
+            if(SB_Rate != aui.freq_card)
                 count = MAIN_ResampleNeed(count, SB_Rate, aui.freq_card); //exact source need
             else
                 resample = FALSE;
@@ -2595,10 +2672,10 @@ static void MAIN_Interrupt()
 
             {
                 int16_t* pcm = resample ? MAIN_PCMResample+channels*MAIN_PCM_RESAMPLE_INTERPOLATION  : MAIN_PCM + pos*2;
-                if(MAIN_DMA_MappedAddr == 0) //map failed?
-                    memset(pcm, 0, bytes);
+                if(accessible && bytes)
+                    MAIN_DMARead(DPMI_PTR2L(pcm), DMA_Addr + DMA_Index, bytes);
                 else if(bytes)
-                    DPMI_LMemcpy(DPMI_PTR2L(pcm), MAIN_DMA_MappedAddr+(DMA_Addr-MAIN_DMA_Addr)+DMA_Index, bytes);
+                    memset(pcm, 0, bytes);
                 // A DSP frame can straddle the auto-init reload. Finish only
                 // this frame, never fetching a byte from the next DSP block.
                 while(bits >= 8 && bytes < frameData && SB_Pos+bytes < SB_Bytes &&
@@ -2611,8 +2688,8 @@ static void MAIN_Interrupt()
                     chunk = min(DMA_Count, min(frameData-bytes, (int)(SB_Bytes-SB_Pos)-bytes));
                     if(!chunk) break;
                     uint8_t* dst = (uint8_t*)pcm + bytes;
-                    if(MAIN_DMA_MappedAddr)
-                        DPMI_LMemcpy(DPMI_PTR2L(dst), MAIN_DMA_MappedAddr+(DMA_Addr-MAIN_DMA_Addr)+DMA_Index, chunk);
+                    if(accessible)
+                        MAIN_DMARead(DPMI_PTR2L(dst), DMA_Addr + DMA_Index, chunk);
                     else
                         memset(dst, 0, chunk);
                     bytes += chunk;
@@ -2632,6 +2709,10 @@ static void MAIN_Interrupt()
                 // An ADPCM reference byte consumes DMA input without producing PCM.
                 if(count > 0 && samplesize != 2)
                     cv_bits_n_to_m(pcm, count*channels, samplesize, 2);
+                // A failed map must not turn unsigned zero into full-scale
+                // negative audio. Keep DSP/IRQ progress and the other voices.
+                if(!accessible && count > 0)
+                    memset(pcm, 0, count * channels * sizeof(*pcm));
                 // At low rates the whole remainder may come from history.
                 if(resample && (count > 0 || !bytes))
                 {
@@ -2734,14 +2815,8 @@ static void MAIN_Interrupt()
             int16_t x = MAIN_PCM[i]; MAIN_PCM[i] = MAIN_PCM[i+1]; MAIN_PCM[i+1] = x;
         }
 
-#if SBEMU_VMPU
-    // Count actual output frames after DSP decoding and resampling. A zero
-    // frame interrupt does not advance either synth or end a run of skips.
-    if(samples > 0 && VMPU_ENABLED)
-        OPL3EMU_MidiPeriod(vmpu_active && MAIN_Options[OPT_OPL].value && !fm_aui.fm ? samples : 0, opl_active);
-#endif
     if(opl_active && !fm_aui.fm
-        && !vmpu_active //NOTE: skip OPL if MPU is active
+        && !vmpu_active // The combined path runs after the MIDI render.
     )
     {
         int16_t* pcm = digital ? MAIN_OPLPCM : MAIN_PCM;
@@ -2816,12 +2891,34 @@ static void MAIN_Interrupt()
         }
 
 #if SBEMU_VMPU
+    BOOL mixed_fm = FALSE;
+    if(MAIN_FMHoldoff) --MAIN_FMHoldoff;
     if(vmpu_active)
     {
         RESETIF();
         VMPU_GenSamples(MAIN_PCM, samples, aui.freq_card, digital);
         SETIF();
+
+        // Keep MIDI and PCM deadlines first. Admit a light melodic FM part
+        // only in a normal period with at least 60% of the ISR budget left.
+        if(opl_active && !fm_aui.fm && !MAIN_FMHoldoff && samples > 0 && samples <= 288 &&
+           MAIN_CPUMHz >= 350 && MAIN_TSC() - isr_t0 < 2400u * MAIN_CPUMHz)
+        {
+            unsigned keys = OPL3EMU_IsActive();
+            unsigned more = keys & (keys - 1);
+            if(!(keys & 0x80000000u) && !(more & (more - 1)))
+            {
+                MAIN_MixFM(samples, opl_keyon, midivol_l, midivol_r, vol_l, vol_r);
+                mixed_fm = TRUE;
+                // Avoid repeated excursions when a patch has costly tails.
+                if(MAIN_TSC() - isr_t0 > 4800u * MAIN_CPUMHz)
+                    MAIN_FMHoldoff = 32;
+            }
+        }
     }
+    if(samples > 0 && VMPU_ENABLED)
+        OPL3EMU_MidiPeriod(vmpu_active && MAIN_Options[OPT_OPL].value &&
+                           !fm_aui.fm && !mixed_fm ? samples : 0, opl_active);
 #endif
 
 #if SBEMU_PCSPEAKER
@@ -2980,13 +3077,17 @@ void MAIN_TSR_InstallationCheck()
                 MAIN_CPrintf(RED, "Failed to update settings to SBEMU TSR.\n");
                 exit(-1);
             }
+            BOOL vcpiFailed = FALSE;
             if(!status && (MAIN_Options[OPT_NOVCPI].setcmd&MAIN_SETCMD_SET))
             {
                 printf("VCPI (JEMM): ");
                 if(MAIN_JemmSetNoVCPI(MAIN_Options[OPT_NOVCPI].value) >= 0)
                     MAIN_CPrintf(LIGHTGREEN, "%s.\n", MAIN_Options[OPT_NOVCPI].value ? "off" : "on");
                 else
-                    MAIN_CPrintf(LIGHTRED, "JEMM not found.\n");
+                {
+                    MAIN_CPrintf(LIGHTRED, "JEMM VCPI update failed or unconfirmed. Check VCPI separately.\n");
+                    vcpiFailed = TRUE;
+                }
             }
 
             // Only 01h is safe to repeat. A second 02h could restart the card
@@ -3024,6 +3125,7 @@ void MAIN_TSR_InstallationCheck()
             printf("Current settings:\n");
             for(int i = OPT_Help+1; i < OPT_COUNT; ++i)
             {
+                if(i == OPT_NOVCPI) continue; // external action, not live Jemm state
                 if(!(MAIN_Options[i].setcmd&MAIN_SETCMD_HIDDEN))
                 {
                     if((MAIN_Options[i].setcmd&MAIN_SETCMD_STR))
@@ -3037,7 +3139,7 @@ void MAIN_TSR_InstallationCheck()
                         printf( (MAIN_Options[i].setcmd&MAIN_SETCMD_BASE10) ? "%-8s: %d\n":"%-8s: %x\n", MAIN_Options[i].option, opt[i].value);
                 }
             }
-            exit(warning ? 2 : 0);
+            exit((warning || vcpiFailed) ? 2 : 0);
         }
     }
 }
@@ -3093,14 +3195,16 @@ static void MAIN_TSR_Dispatch(void)
             uint32_t value;
             if(aui.card_handler == &GEODE_sndcard_info)
             {
-                if(MAIN_TSRREG.w.bx == 8)
+                if(MAIN_TSRREG.w.bx >= 0x40 && MAIN_TSRREG.w.bx <= 0x4c)
+                    value = ser_metric(MAIN_TSRREG.w.bx-0x40);
+                else if(MAIN_TSRREG.w.bx == 8)
                     value = MAIN_VirtualIRQCount;
                 else if(MAIN_TSRREG.w.bx == 11)
                     value = MAIN_IsrMax;
                 else if(MAIN_TSRREG.w.bx == 12)
                     value = MAIN_IsrCount ? (uint32_t)(MAIN_IsrSum / MAIN_IsrCount) : 0;
                 else if(MAIN_TSRREG.w.bx == 13)
-                    value = MAIN_IsrCount;
+                    value = (uint32_t)MAIN_IsrCount;
                 else if(MAIN_TSRREG.w.bx == 24)
                     value = SBEMU_GetUnknownCommands();
 #if SBEMU_VMPU
@@ -3195,6 +3299,17 @@ static void MAIN_TSR_Dispatch(void)
                 MAIN_TSRREG.w.flags |= CPU_CFLAG;
                 return;
             }
+            const BOOL changeDebug = debugBase != ser_current_base(SBEMU_SERIAL_TYPE_DBG)
+#if MPU_DEBUG
+                || !!_opt[OPT_MDBG].value != !!MAIN_Options[OPT_MDBG].value
+#endif
+                ;
+            if(!ser_can_change(midiBase,
+                _opt[OPT_MPUADDR].value != MAIN_Options[OPT_MPUADDR].value, changeDebug))
+            {
+                MAIN_TSRREG.w.flags |= CPU_CFLAG;
+                return;
+            }
             // The old options remain authoritative until every host accepts.
             // Keep a previously masked IRQ masked, including across a failed undo.
             const int irq = aui.card_irq;
@@ -3268,9 +3383,9 @@ static void MAIN_TSR_Dispatch(void)
 #if MPU_DEBUG
             mpu_debug = MAIN_Options[OPT_MDBG].value;
 #endif
-            if(OPT_CHANGED(OPT_DEBUG_OUTPUT))
+            if(changeDebug)
                 ser_configure(MAIN_DebugType(), debugBase);
-            if(OPT_CHANGED(OPT_MPUCOMPORT))
+            if(midiBase != ser_current_base(SBEMU_SERIAL_TYPE_MIDI))
                 ser_configure(SBEMU_SERIAL_TYPE_MIDI, midiBase);
 
 #if SBEMU_VMPU

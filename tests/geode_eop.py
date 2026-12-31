@@ -21,7 +21,7 @@ PERIOD, COUNT, ERR, SPUR, MIN_FILL, INDEX, SKIPPED = (CARD+i for i in
 
 
 class BM0(Driver):
-    def __init__(self, path):
+    def __init__(self, path, check_reset=False):
         super().__init__(path, pcm_only=True)
         self.aui = self.s['aui']
         self.put(self.aui+168, CARD)  # card_private_data
@@ -31,7 +31,11 @@ class BM0(Driver):
         self.u.hook_add(UC_HOOK_INSN, self.read_port, None, 1, 0, UC_X86_INS_IN)
         self.u.hook_add(UC_HOOK_INSN, self.write_port, None, 1, 0, UC_X86_INS_OUT)
         self.status, self.reads, self.outs = 0, [], []
+        if check_reset:
+            self.put(SKIPPED, 17)
         self.call('GEODE_setrate', self.aui)
+        if check_reset:
+            assert self.get(SKIPPED)==0, self.get(SKIPPED)
         assert self.get(PERIOD)==2*SUB and self.get(self.aui+76)==SIZE
         assert self.get(INDEX)==1 and self.get(MIN_FILL)==0xffffffff
         assert self.outs[-2:]==[(0x20,1,0), (0x24,4,JMP+N*8)]
@@ -284,7 +288,7 @@ if __name__=='__main__':
         old = BM0(Path(sys.argv[2]))
         late(old,True)
         stall(old,True)
-    driver = BM0(Path(sys.argv[1]))
+    driver = BM0(Path(sys.argv[1]), check_reset=True)
     pcm_cursor(driver)
     late(driver,False)
     stall(driver,False)

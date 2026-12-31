@@ -16,7 +16,7 @@ class Resident(IRQDriver):
 
     def inp(self, u, port, size, data):
         if port in (0x3fd, 0x2fd):
-            return 0x20  # UART ready
+            return getattr(self, 'line_state', 0x60)  # THRE and TEMT
         return super().inp(u, port, size, data)
 
     def state(self):
@@ -32,9 +32,9 @@ def shared_pcm(a, mode, ch):
     a.change(D=ch, H=ch)
     assert a.mixer(0x81) == 1 << ch
     for port, value in [(11, 0x48 | ch), (12, 0), (address, 0), (address, 0x40),
-                        (page, 2), (12, 0), (count, 0x3f), (count, 2)]:
+                        (page, 0xe), (12, 0), (count, 0x3f), (count, 2)]:
         a.io(mode, port, value)
-    assert a.call('VDMA_GetAddress', ch) == 0x24000
+    assert a.call('VDMA_GetAddress', ch) == 0xe4000
     assert a.call('VDMA_GetCounter', ch) == 576
     for value in (0x41, 0xbb, 0x80, 0xd1, 0xb0, 0x10, 0x1f, 1):
         a.io(mode, 0x22c, value)
@@ -86,7 +86,8 @@ def conflicts(path):
     print('PASS IRQ 5/7/9 conflict rejected before port changes, original IRQ still delivered')
 
 
-ENV = 0x1b000
+# Keep mock DOS segments above the linked image, including the FIFO16 build.
+ENV = 0xeb000
 OLD = b'BLASTER=A220 I5 D1 T6 H5 P330'
 DEFAULT = b'PATH=C:\\DOS\0' + OLD + b'\0\0'
 
@@ -101,11 +102,11 @@ class Client(Driver):
         self.fail_read = fail_read
         self.capacity = capacity
         assert len(env) <= capacity and capacity % 16 == 0
-        self.put(0x1a016, 0x1a00)  # self-parented command interpreter
-        self.put(0x1a02c, ENV >> 4)
+        self.put(0xea016, 0xea00)  # self-parented command interpreter
+        self.put(0xea02c, ENV >> 4)
         self.put(ENV-13, capacity >> 4)
         self.u.mem_write(ENV, env)
-        self.u.mem_write(0x15000, b'Crazii  SBEMU   Sound Blaster emulation on AC97\0')
+        self.u.mem_write(0xe5000, b'Crazii  SBEMU   Sound Blaster emulation on AC97\0')
         for key, value in [('DPMI_Init', 0), ('QEMM_GetVersion', 0x703), ('HDPMIPT_Detect', 1),
                            ('__main', 0), ('MAIN_CPrintf', 0), ('putchar', 0), ('getenv', 0),
                            ('printf', 0), ('puts', 0), ('fputc', 0)]:
@@ -132,13 +133,13 @@ class Client(Driver):
         if vector == 0x21:
             assert self.get(r+29, 1) == 0x62
             self.trace.append('env')
-            self.put(r+16, 0x1a00)
+            self.put(r+16, 0xea00)
             return
         assert vector == 0x2d and self.get(r+29, 1) == 1
         fn = self.get(r+28, 1)
         if not fn:
             self.put(r+28, 0x1ff)
-            self.put(r+20, 0x1500)
+            self.put(r+20, 0xe500)
             self.put(r, 0)
             return
         assert fn in (1, 2)
@@ -228,17 +229,105 @@ def uart(path):
             if option:
                 a.ports.clear()
                 a.io(mode, 0x330, 0xfe)
-                assert a.ports == ([('out', base, 0xfe)] if base else [])
+                lcr = [('in', base+3)]
+                expected = lcr + [('out',base,0xfe)] if base else []
+                assert a.ports == expected, (mode, option, a.ports, expected)
         if base:
             for bad in (3, 4, 5, 0xff, 0x10000, 0xffffffff):
                 before = a.state()
                 a.ports.clear()
                 a.change(fail=True, MCOM=bad, A=0x240)
                 assert a.state() == before and not a.ports
+            a.line_state = 0x20
+            a.change(fail=True, MCOM=9, P=0x300)
+            assert a.get('midi_iobase') == base and not a.ports
+            a.line_state = 0x60
             a.failure = (6, 0x300)
             a.change(fail=True, MCOM=9, P=0x300)
             assert a.get('midi_iobase') == base and not a.ports
-    print('PASS /MCOM hardware, off, COM bases, rejection, trap rollback and RM/PM UART writes')
+    print('PASS /MCOM interface only, off, COM bases, rejection, trap rollback and RM/PM UART writes')
+
+
+def serial_recovery(path):
+    from opl_midi import Mixer
+
+    class UART(Resident):
+        def __init__(self):
+            self.lcr = 3
+            self.sent = bytearray()
+            self.active = False
+            super().__init__(path)
+
+        def inp(self, u, port, size, data):
+            if self.active and port == 0x3fb:
+                return self.lcr
+            return super().inp(u, port, size, data)
+
+        def out(self, u, port, size, value, data):
+            if self.active and port == 0x3f8:
+                assert not (self.lcr & 0x80) and self.line_state == 0x60
+                self.sent.append(value & 255)
+            super().out(u, port, size, value, data)
+
+    for mode in ('RM', 'PM'):
+        a = UART()
+        a.change(MCOM=0x3f8)
+        a.active = True
+        a.line_state = 0x60
+        msg = b'\x90\x3c\x41\x80\x3c\x00'
+        for b in msg[:-1]:
+            assert a.io(mode, 0x330, b) == b
+        a.line_state = 0
+        assert a.io(mode, 0x330, msg[-1]) == msg[-1]
+        assert a.sent == msg[:-1]
+        a.change(fail=True, MCOM=9)
+        for a.line_state, a.lcr in ((0, 3), (255, 3), (0x60, 0x83)):
+            a.call('ser_service')
+            assert a.sent == msg[:-1] and Mixer.query(a, 0x44) == 1
+        a.lcr = 3
+        a.call('ser_service')
+        assert a.sent == msg and Mixer.query(a, 0x44) == 0
+        a.line_state = 0
+        packet = bytes([0xf0, 0x7d, 1, 0xf8, 2, 0xf7])
+        for b in packet:
+            assert a.io(mode, 0x330, b) == b
+        assert a.io(mode, 0x331) & 0x40
+        a.line_state = 0x60
+        for _ in packet:
+            a.call('ser_service')
+        assert not (a.io(mode, 0x331) & 0x40)
+        assert a.sent == msg + packet and Mixer.query(a, 0x43) == 0
+        a = UART()
+        # A clock can split two running-status Note Off data bytes. Even if
+        # the client ignores BUSY and loses that clock at capacity, preserve
+        # the final velocity when room becomes available.
+        a.change(MCOM=0x3f8)
+        a.active = True
+        a.line_state = 0
+        packet = b'\xf8' * 4089 + b'\x90\x3c\x41\x80\x3d\x00\x3c'
+        for b in packet:
+            a.io(mode, 0x330, b)
+        a.io(mode, 0x330, 0xf8)
+        assert Mixer.query(a, 0x43) == 1 and Mixer.query(a, 0x44) == 4096
+        a.line_state = 0x60
+        a.call('ser_service')
+        a.io(mode, 0x330, 0)
+        for _ in range(2049):
+            a.call('ser_service')
+        assert a.sent == packet + b'\0'
+        assert Mixer.query(a, 0x43) == 1 and Mixer.query(a, 0x44) == 0
+        a = UART()
+        a.change(DBG=0x3f8, MDBG=2, MCOM=9)
+        a.active = True
+        a.line_state, a.lcr = 0x60, 0x83
+        for b in msg:
+            a.io(mode, 0x330, b)
+        assert not a.sent and Mixer.query(a, 0x4c) == 18
+        a.lcr = 3
+        for _ in range(18):
+            a.call('ser_service')
+        assert a.sent == b'90 3c 41 80 3c 00 ' and Mixer.query(a, 0x4c) == 0
+    print('PASS RM/PM serial BUSY, Note Off, SysEx, DLAB and debug recovery')
 
 
 if __name__ == '__main__':
@@ -247,3 +336,4 @@ if __name__ == '__main__':
     conflicts(path)
     environment(path)
     uart(path)
+    serial_recovery(path)

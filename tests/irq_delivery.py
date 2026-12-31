@@ -188,7 +188,8 @@ class IRQDriver(Driver):
         ch = 5 if high else 1
         n = 288  # one 6 ms period of mono PCM at 48 kHz
         length = n*(bits//8)
-        base = 0x24000
+        # Keep guest DMA clear of the linked TSR dispatch code at 24000h.
+        base = 0xe4000
         self.u.mem_write(base, bytes(length))
         ctrl, ff, addr, cnt, page = ((0xd6, 0xd8, 0xc4, 0xc6, 0x8b) if high
                                      else (11, 12, 2, 3, 0x83))

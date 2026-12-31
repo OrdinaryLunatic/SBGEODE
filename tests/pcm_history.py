@@ -56,7 +56,7 @@ def check(path, mode, route, coefficients):
         for p, v in [(ff, 0), (cnt, 255), (cnt, 31)]:
             a.io(mode, p, v)
         n = 8192*bits//8
-        a.u.mem_write(0x24000, b'\x80'*n if silence else bytes(range(256))*(n//256))
+        a.u.mem_write(0xe4000, b'\x80'*n if silence else bytes(range(256))*(n//256))
         a.dsp(0x41, rate >> 8, rate & 255, 0xc6 if bits == 8 else 0xb6,
               0 if bits == 8 else 0x10, 255, 31)
 
@@ -77,13 +77,13 @@ def check(path, mode, route, coefficients):
         return a.call('VDMA_GetIndex', ch)//(bits//8), a.get('MAIN_RSPos', 8)
 
     for bits in (8, 16):
-        for rate in (11025, 44100, 48000):
+        for rate in ((11025, 44100, 47949, 47950, 47999, 48000, 48001, 48050, 48051) if mode=="PM" and not route else (11025, 44100, 48000)):
             for filt in ((0, 1, 2) if mode == 'PM' and route == 0 else (2,)):
                 uninterrupted = stream(bits, rate, filt, False)
                 paused = stream(bits, rate, filt, True)
                 assert paused == uninterrupted, (mode, route, bits, rate, filt, uninterrupted, paused)
                 expected = (3456-1)*rate//48000+1 + (3 if filt == 2 and rate != 48000 else 0)
-                assert paused[0] == expected
+                assert paused[0] == expected, (rate,bits,filt,paused[0], expected)
     for filt in (0, 1, 2):
         for idle in (0, 1):
             reset()

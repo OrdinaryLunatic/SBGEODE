@@ -16,7 +16,7 @@ class Change(IRQDriver):
         if self.switch:
             self.begin_pcm(16, True)
             self.dsp(0xb6, 0x30, 0x3f, 2)
-            self.u.mem_write(0x24000, b'\x00\x30\x00\xd0'*144)
+            self.u.mem_write(0xe4000, b'\x00\x30\x00\xd0'*144)
 
 
 def check(path, mode):
@@ -24,7 +24,7 @@ def check(path, mode):
     a.mode(mode, int(mode == 'RM'))
     a.switch = True
     a.begin_pcm(8, True)
-    a.u.mem_write(0x24000, b'\x80'*288)
+    a.u.mem_write(0xe4000, b'\x80'*288)
     a.dsp(0xc6, 0, 143, 0)
     a.period(5, 1)
     assert a.call('VDMA_GetIndex', 1) == 144
@@ -37,7 +37,7 @@ def check(path, mode):
             a = Change(path, 5)
             a.mode(mode, int(mode == 'RM'))
             a.begin_pcm(8, True)
-            a.u.mem_write(0x24000, b'\xc0'*288)
+            a.u.mem_write(0xe4000, b'\xc0'*288)
             a.put(a.opt['FILT'], 0)
             a.dsp(cmd, rate >> 8)
             assert a.call('SBEMU_GetSampleRate') == 48000

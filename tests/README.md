@@ -20,6 +20,8 @@ bash tests/direct_dac.sh
 
 ## DJGPP and Unicorn
 
+`tests/cs5536.py` checks the PCI request for `1022:2093`, missing PCI BIOS, the CS5535 and an unrelated card. A simulated successful probe tests automatic selection, explicit selection and cleanup after `/SCL`. The PCM fixture uses addresses from `0xE4000` in emulated memory to avoid overwriting resident code. These are test addresses only.
+
 Run this suite locally. Use a full Git checkout with the `v1.0` tag, DJGPP GCC 12.2.0 (prefix `i586-pc-msdosdjgpp-`), NASM 2.16.03, GNU Make, host GCC and Python 3 with Unicorn 2.1.4. Keep Python assertions enabled.
 
 ```sh
@@ -28,7 +30,8 @@ bash tests/check_vmpu.sh --with-opl
 ```
 
 1. `build_deps.py` works on an isolated copy. It checks that header, makefile, compiler and compilation flag changes rebuild the affected objects. Linker flag changes must preserve the objects. Changing only `V` must leave the objects and executable untouched. If you replace tools at the same paths, run `make distclean` in `src` before rebuilding.
-2. `check_vmpu.sh` builds `v1.0` in `baseline` and the working tree in `fixed`. The zero-frame test expects 30 divide errors on the control and none on the current build. The synthesized PCM hashes must match. The suite also checks TSR updates and recovery, AMIS, BLASTER, VDMA, EOP and [OPL and MIDI telemetry](opl_midi.md). The `--with-opl` option adds the FM runtime comparison.
+2. `check_vmpu.sh` builds `v1.0` in `baseline` and the working tree in `fixed`. The zero-frame test expects 30 divide errors on the control and none on the current build. The synthesized PCM hashes must match. The suite also checks TSR updates and recovery, AMIS, BLASTER, VDMA, EOP and [OPL and MIDI telemetry](opl_midi.md). The suite covers polling during oversized SysEx, a delayed Note Off on the last MPU command or read, concurrent FM and MIDI, simulated IRQ gaps, DMA wrap and failed mappings. The `--with-opl` option adds the FM runtime comparison.
+3. `tsr_reconfigure.py` checks AL, the MPU busy bit, delayed Note Off and SysEx, a lost clock inside running status, port changes while data is pending, THRE versus TEMT and protection of the UART divisor during MIDI and debug output in RM and PM. It uses a simulated UART. Verify actual FIFO depth independently before enabling `COM1_FIFO16=1`.
 
 ## Repeating individual tests
 
@@ -77,6 +80,8 @@ bash tests/direct_dac.sh
 
 ### DJGPP и Unicorn
 
+`tests/cs5536.py` проверяет запрос PCI для `1022:2093`, отсутствие PCI BIOS, CS5535 и постороннюю карту. Модель успешного обнаружения проверяет автоматический и явный выбор и освобождение ресурсов после `/SCL`. В эмуляторе данные PCM размещены начиная с `0xE4000`, чтобы исключить перезапись кода резидента. Эти адреса используются только в тестах.
+
 Запускайте эти тесты локально. Нужны полная копия Git-репозитория с тегом `v1.0`, DJGPP GCC 12.2.0 (префикс `i586-pc-msdosdjgpp-`), NASM 2.16.03, GNU Make, GCC для хоста и Python 3 с Unicorn 2.1.4. Не отключайте проверки утверждений Python.
 
 ```sh
@@ -85,7 +90,8 @@ bash tests/check_vmpu.sh --with-opl
 ```
 
 1. `build_deps.py` работает с отдельной копией исходников. Тест проверяет пересборку затронутых объектных файлов при изменении заголовков, makefile, компилятора и параметров компиляции. Изменение параметров компоновщика должно сохранять объектные файлы. Изменение только `V` должно сохранять и объектные файлы, и исполняемый файл. Если вы заменили инструменты по тем же путям, перед пересборкой выполните `make distclean` в каталоге `src`.
-2. `check_vmpu.sh` собирает `v1.0` в каталоге `baseline`, а текущую рабочую копию в `fixed`. Тест обработки нулевого числа кадров ожидает 30 ошибок деления в контрольной версии и ни одной в текущей. Хеши синтезированного PCM должны совпасть. Набор тестов также проверяет изменение настроек TSR и восстановление после ошибок, AMIS, BLASTER, VDMA, EOP и [телеметрию OPL и MIDI](opl_midi.md#на-русском). Параметр `--with-opl` добавляет сравнение работы FM-синтезатора.
+2. `check_vmpu.sh` собирает `v1.0` в каталоге `baseline`, а текущую рабочую копию в `fixed`. Тест обработки нулевого числа кадров ожидает 30 ошибок деления в контрольной версии и ни одной в текущей. Хеши синтезированного PCM должны совпасть. Набор тестов также проверяет изменение настроек TSR и восстановление после ошибок, AMIS, BLASTER, VDMA, EOP и [телеметрию OPL и MIDI](opl_midi.md#на-русском). Набор охватывает опрос при слишком длинном SysEx, досылку Note Off при последней команде или чтении MPU, совместное звучание FM и MIDI, имитацию пауз IRQ, переход через границу DMA и отказы отображения памяти. Параметр `--with-opl` добавляет сравнение работы FM-синтезатора.
+3. `tsr_reconfigure.py` проверяет AL, бит занятости MPU, отложенную передачу Note Off и SysEx, потерю тактового байта в команде с running status, смену порта при непустой очереди, различие THRE и TEMT и защиту делителя UART при выводе MIDI и отладки в RM и PM. Тест использует модель UART. Перед включением `COM1_FIFO16=1` отдельно проверьте фактическую вместимость FIFO.
 
 ### Повторный запуск отдельных тестов
 

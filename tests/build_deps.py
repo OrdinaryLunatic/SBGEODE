@@ -13,6 +13,7 @@ def exercise(src):
     print('Build directory', root)
     shutil.copytree(src, root/'src', ignore=shutil.ignore_patterns('output'))
     os.chdir(root/'src')
+    os.environ.pop('COM1_FIFO16', None)
     os.environ.pop('VERSION', None)
     os.environ.pop('MAKEFLAGS', None)
     exe = Path('output/sbemu.exe')
@@ -33,7 +34,9 @@ def exercise(src):
     print('clean', hashlib.sha256(baseline).hexdigest())
     times = mtimes()
     stamp = exe.stat().st_mtime_ns
-    assert len(times) > 60 and len(list(Path('output').rglob('*.d'))) == len(times)-1
+    cards = {p.name for p in times if p.name.startswith('sc_')}
+    assert cards == {'sc_geode.o'} and not any('drivers' in p.parts for p in times)
+    assert len(times) == 30 and len(list(Path('output').rglob('*.d'))) == len(times)-1
     make('V=1')
     assert mtimes() == times and exe.stat().st_mtime_ns == stamp
     print('PASS no-op and V')
@@ -47,8 +50,8 @@ def exercise(src):
         assert new[Path('output/irqguard.o')] == times[Path('output/irqguard.o')]
         times = new
         print('PASS', header, targets)
-    for opt in ('VERSION=probe', 'DEBUG=1', 'CC='+shutil.which('i586-pc-msdosdjgpp-gcc'),
-                'CFLAGS=-O1 -D__DOS__ -DSBEMU -I./mpxplay -I./sbemu -I./drivers/include -DDEBUG=0 -DMAIN_SBEMU_VER=\\"probe\\"'):
+    for opt in ('COM1_FIFO16=1', 'VERSION=probe', 'DEBUG=1', 'CC='+shutil.which('i586-pc-msdosdjgpp-gcc'),
+                'CFLAGS=-O1 -D__DOS__ -DSBEMU -I./mpxplay -I./sbemu -DDEBUG=0 -DMAIN_SBEMU_VER=\\"probe\\"'):
         for args in ([opt], []):
             old = main.stat().st_mtime_ns
             make(str(main), *args)

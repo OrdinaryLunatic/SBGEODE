@@ -46,7 +46,7 @@ class FaultClient(DosClient):
             elif self.fault == 'resized':
                 self.put(ENV-13,1)
             elif self.fault == 'moved':
-                self.put(0x1a02c,0x1e00)
+                self.put(0xea02c,0xee00)
 
     def checked(self, status, *args):
         value = self.run(*args, fail=status!=0)
@@ -90,10 +90,10 @@ def preflight(path):
                           ('unterminated',b'Y'*64)]:
             c = FaultClient(path,a,carry,fault,env,16 if fault=='space' else 64)
             if fault=='no segment':
-                c.put(0x1a02c,0)
+                c.put(0xea02c,0)
             elif fault=='cycle':
-                c.put(0x1a016,0x1900)
-                c.put(0x19016,0x1a00)
+                c.put(0xea016,0xe900)
+                c.put(0xe9016,0xea00)
             assert c.checked(1,'/I7','/R','/NOVCPI=1') == c.initial
             assert c.trace == [0,1,'env'] and a.state()==before
         c = FaultClient(path,a,carry,None,b'X=Y\0\0',16)

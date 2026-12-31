@@ -25,4 +25,9 @@ void
 ser_putbyte(int b);
 
 void
-ser_print_com_ports();
+ser_print_com_ports(void);
+void ser_assist(unsigned mhz);
+void ser_service(void);
+bool ser_busy(void);
+bool ser_can_change(unsigned midi,bool route,bool debug);
+unsigned ser_metric(unsigned i);

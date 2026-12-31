@@ -395,14 +395,16 @@ static void VMPU_Write(uint16_t port, uint8_t value)
         {
             {
                 if (midi_ptr >= 4092)
-                {   //Geode: an over-long SysEx must not block the port for good
-                    if (midi_in_sysex)
-                    {
-                        midi_ptr = midi_available_ptr;
-                        midi_message_cntr = 0;
-                        midi_in_sysex = false;
-                    }
-                    return;
+                {
+                    // Only the unfinished SysEx can be discarded. Never remove
+                    // complete events or swallow a new channel status (Note Off).
+                    if (!midi_in_sysex || value >= 0xF8)
+                        return;
+                    midi_ptr = midi_available_ptr;
+                    midi_message_cntr = 0;
+                    midi_in_sysex = false;
+                    if (value < 0x80 || value == 0xF7 || midi_ptr >= 4092)
+                        return;
                 }
 
                 //Geode: a status byte other than F7 ends a SysEx that was never
@@ -515,7 +517,11 @@ static uint8_t VMPU_Read(uint16_t port)
     }
     else
     {
-        return midi_mpu_status | (midi_ptr >= 4092 ? 0x40 : 0);
+        // A sender polling BUSY must be able to finish an oversized SysEx.
+        // Complete messages ahead of it can drain normally. With no complete
+        // prefix, the synth has nothing to consume until another byte arrives.
+        bool blocked = midi_ptr >= 4092 && (!midi_in_sysex || midi_available_ptr);
+        return midi_mpu_status | (blocked ? 0x40 : 0);
     }
 }
 
@@ -699,24 +705,42 @@ BOOL VMPU_IsActive()
    the next two periods as well. Voices already in such a release are not
    counted. */
 #define VMPU_STEAL_RELEASE 0.0015f
+static inline int VMPU_Quieter(const float *score, unsigned a, unsigned b)
+{
+    return score[a] < score[b] || (score[a] == score[b] && a < b);
+}
+
+static void VMPU_Sift(uint16_t *heap, const float *score, int root, int count)
+{
+    unsigned first = heap[root];
+    while(root*2+1 < count)
+    {
+        int child = root*2+1;
+        if(child+1 < count && VMPU_Quieter(score, heap[child+1], heap[child])) ++child;
+        if(!VMPU_Quieter(score, heap[child], first)) break;
+        heap[root] = heap[child];
+        root = child;
+    }
+    heap[root] = first;
+}
+
 static int VMPU_LimitVoices(int active, int allowed, BOOL immediate)
 {
     float score[VMPU_POOL_SIZE];
-    unsigned char taken[VMPU_POOL_SIZE], head[VMPU_POOL_SIZE];
+    unsigned char extra[VMPU_POOL_SIZE], head[VMPU_POOL_SIZE];
     uint16_t slot[VMPU_POOL_SIZE]; // 0xffff leaves index 255 usable
     struct tsf_voice *v;
     int n = tsfrenderer->voiceNum;
     for(int i = 0; i < n; ++i)
     {
         v = tsfrenderer->voices + i;
-        taken[i] = 0;
+        extra[i] = 0;
         head[i] = (unsigned char)i;
         score[i] = -1.0f;
         if(v->playingPreset == -1)
             continue;
         if(!immediate && v->ampenv.segment >= TSF_SEGMENT_RELEASE && v->ampenv.parameters.release <= VMPU_STEAL_RELEASE * 1.01f)
         {   //already being stolen: ends within this block
-            taken[i] = 1;
             --active;
             continue;
         }
@@ -739,34 +763,39 @@ static int VMPU_LimitVoices(int active, int allowed, BOOL immediate)
             score[slot[h]] = score[i];
         head[i] = slot[h];
     }
+    // Reuse the hash table as a min-heap of note heads. Equal scores
+    // retain the old first-slot ordering. Count extra layers (0..255).
+    int groups = 0;
     for(int i = 0; i < n; ++i)
-        if(score[i] >= 0.0f && head[i] != i)
-            score[i] = score[head[i]];
-    while(active > allowed)
-    {
-        int pick = -1;
-        for(int i = 0; i < n; ++i)
-            if(!taken[i] && score[i] >= 0.0f && (pick < 0 || score[i] < score[pick]))
-                pick = i;
-        if(pick < 0)
-            break;
-        const unsigned int idx = tsfrenderer->voices[pick].playIndex;
-        for(int i = 0; i < n; ++i)
+        if(score[i] >= 0.0f)
         {
-            v = tsfrenderer->voices + i;
-            if(taken[i] || score[i] < 0.0f || v->playIndex != idx)
-                continue;
-            taken[i] = 1;
-            --active;
-            if(immediate || score[i] < 0.0005f) //inaudible (-66 dB): just drop it
-                tsf_voice_kill(v);
-            else
-            {
-                v->ampenv.parameters.release = VMPU_STEAL_RELEASE;
-                tsf_voice_envelope_nextsegment(&v->ampenv, TSF_SEGMENT_SUSTAIN, tsfrenderer->outSampleRate);
-            }
+            if(head[i] == i) slot[groups++] = i;
+            else ++extra[head[i]];
         }
+    if(active <= allowed) return active;
+    for(int i = groups/2; i > 0; --i)
+        VMPU_Sift(slot, score, i-1, groups);
+    while(active > allowed && groups)
+    {
+        unsigned pick = slot[0];
+        active -= 1 + extra[pick];
+        score[pick] = (immediate || score[pick] < 0.0005f) ? -3.0f : -2.0f;
+        slot[0] = slot[--groups];
+        if(groups) VMPU_Sift(slot, score, 0, groups);
         if(!immediate) ++vmpu_t_stolen;
+    }
+    for(int i = 0; i < n; ++i)
+    {
+        float mark = score[head[i]];
+        if(mark > -2.0f) continue;
+        v = tsfrenderer->voices + i;
+        if(mark == -3.0f)
+            tsf_voice_kill(v);
+        else
+        {
+            v->ampenv.parameters.release = VMPU_STEAL_RELEASE;
+            tsf_voice_envelope_nextsegment(&v->ampenv, TSF_SEGMENT_SUSTAIN, tsfrenderer->outSampleRate);
+        }
     }
     return active;
 }

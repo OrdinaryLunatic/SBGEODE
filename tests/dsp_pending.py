@@ -14,7 +14,7 @@ def check(path, mode, route):
         for p, v in [(12, 0), (3, 255), (3, 3)]:
             a.io(mode, p, v)
         a.dsp(0xc6, 0, 255, 3)
-        a.u.mem_write(0x24000, b'\x81'*1024)
+        a.u.mem_write(0xe4000, b'\x81'*1024)
 
     def state():
         return tuple(a.call('SBEMU_Get'+k) for k in ('Bits', 'Channels', 'Auto', 'SampleBytes')) + (

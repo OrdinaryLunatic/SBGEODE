@@ -55,7 +55,7 @@ static void OPL3EMU_TimerUpdate(void)
         if(!(OPL3EMU_TimerRunning & (1 << i)))
             continue;
         const uint32_t period = OPL3EMU_TimerPeriod[i];
-        if(!period || now < OPL3EMU_TimerDeadline[i])
+        if(!period || ((now - OPL3EMU_TimerDeadline[i]) >> 63))
             continue;
         const uint64_t elapsed = now - OPL3EMU_TimerDeadline[i];
         const uint8_t flag = i ? OPL3EMU_TIMER2_FLAG : OPL3EMU_TIMER1_FLAG;

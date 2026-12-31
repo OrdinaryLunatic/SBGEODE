@@ -44,6 +44,7 @@ class Mixer(Synth):
 
 def windows(path):
     a = Mixer(path)
+    a.put(a.s["MAIN_CPUMHz"], 300)  # Force the protected MIDI-only path.
     assert a.query(0) == 2
     for i in range(1, 30):
         a.query(i)
@@ -78,6 +79,7 @@ def windows(path):
 
 def rhythm(path):
     a = Mixer(path)
+    a.put(a.s["MAIN_CPUMHz"], 300)  # Force the protected MIDI-only path.
     a.send(0x90, 60, 100)
     a.tick()
     a.check_mix(*([0]*9))  # MIDI alone
@@ -103,6 +105,7 @@ def rhythm(path):
 
 def boundaries(path):
     a = Mixer(path)
+    a.put(a.s["MAIN_CPUMHz"], 300)  # Force the protected MIDI-only path.
     a.send(0x90, 60, 100)
     a.tick()
     a.reg_write(0xb0, 0x31)
