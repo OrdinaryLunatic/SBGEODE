@@ -1,13 +1,17 @@
 SBGEODE 1.0.3 for DOS
-AMD Geode LX / CS5536 AC'97
+Geode AC'97 / CS5536 and experimental CS5535
 
 MS-DOS 6.22 is the primary platform. Operation has also been confirmed
 on FreeDOS and MS-DOS 7.1.
 
 UPGRADING FROM 1.0.2 OR 1.0.1
 
-Only AMD CS5536 AC'97 (PCI 1022:2093) is supported. CS5535 and other
-cards are no longer supported. Use /SCL before installation to check.
+The driver looks for CS5536 (PCI 1022:2093) first. Only if absent does it
+look for CS5535 (PCI 100B:002E). No extra switch is needed. CS5535 has
+only been tested in a model, not on physical hardware. Other sound cards
+are unsupported. Run /SCL before installing and check the model name.
+Geode CS5535 (experimental) identifies the experimental controller.
+Even a successful listing returns 1. /SC selects an index, not a model.
 Use /SC=0 or /SC=1. Remove nonzero /SCFM and /SCMPU settings.
 /MCOM=9 enables the MPU interface without serial output.
 

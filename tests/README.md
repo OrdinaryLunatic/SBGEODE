@@ -20,7 +20,7 @@ bash tests/direct_dac.sh
 
 ## DJGPP and Unicorn
 
-`tests/cs5536.py` checks the PCI request for `1022:2093`, missing PCI BIOS, the CS5535 and an unrelated card. A simulated successful probe tests automatic selection, explicit selection and cleanup after `/SCL`. The PCM fixture uses addresses from `0xE4000` in emulated memory to avoid overwriting resident code. These are test addresses only.
+`tests/cs5536.py` runs 18 cases in the linked executable. It checks CS5536 (`1022:2093`) before experimental CS5535 (`100B:002E`), automatic and explicit selection, model names, `/SCL` cleanup and PCI command restoration. It covers missing PCI BIOS, unrelated IDs, an invalid index, bad BAR or IRQ, codec errors and DMA allocation failure. The model supplies PCI BIOS responses, port I/O and DMA memory. It does not establish playback on a physical CS5535. The PCM fixture uses addresses from `0xE4000` in emulated memory to avoid overwriting resident code. These are test addresses only.
 
 Run this suite locally. Use a full Git checkout with the `v1.0` tag, DJGPP GCC 12.2.0 (prefix `i586-pc-msdosdjgpp-`), NASM 2.16.03, GNU Make, host GCC and Python 3 with Unicorn 2.1.4. Keep Python assertions enabled.
 
@@ -80,7 +80,7 @@ bash tests/direct_dac.sh
 
 ### DJGPP и Unicorn
 
-`tests/cs5536.py` проверяет запрос PCI для `1022:2093`, отсутствие PCI BIOS, CS5535 и постороннюю карту. Модель успешного обнаружения проверяет автоматический и явный выбор и освобождение ресурсов после `/SCL`. В эмуляторе данные PCM размещены начиная с `0xE4000`, чтобы исключить перезапись кода резидента. Эти адреса используются только в тестах.
+`tests/cs5536.py` выполняет 18 сценариев на связанном машинном коде. Проверяются приоритет CS5536 (`1022:2093`) перед экспериментальным CS5535 (`100B:002E`), автоматический и явный выбор, названия моделей, освобождение ресурсов после `/SCL` и восстановление командного регистра PCI. Проверены отсутствие PCI BIOS, посторонние идентификаторы, неверный индекс, некорректные BAR или IRQ, ошибка кодека и отказ выделения памяти DMA. Модель имитирует ответы PCI BIOS, ввод и вывод через порты и память DMA. Воспроизведение на физическом CS5535 она не подтверждает. В эмуляторе данные PCM размещены начиная с `0xE4000`, чтобы исключить перезапись кода резидента. Эти адреса используются только в тестах.
 
 Запускайте эти тесты локально. Нужны полная копия Git-репозитория с тегом `v1.0`, DJGPP GCC 12.2.0 (префикс `i586-pc-msdosdjgpp-`), NASM 2.16.03, GNU Make, GCC для хоста и Python 3 с Unicorn 2.1.4. Не отключайте проверки утверждений Python.
 

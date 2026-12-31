@@ -795,10 +795,10 @@ struct MAIN_OPT
 
     "/K", "Requested rate (4000-192000 Hz). Geode always outputs 48000 Hz", 22050, MAIN_SETCMD_BASE10,
     "/FIXTC", "Fix time constant to match 11/22/44 kHz sample rate", TRUE, 0,
-    "/SCL", "List the CS5536 controller before installation", 0, MAIN_SETCMD_HIDDEN,
+    "/SCL", "List the Geode controller before installation", 0, MAIN_SETCMD_HIDDEN,
     "/SCFM", "Reserved (0 only, use software OPL)", 0, MAIN_SETCMD_HIDDEN|MAIN_SETCMD_BASE10,
     "/SCMPU", "Reserved (0 only, use /MCOM or /VMPU)", 0, MAIN_SETCMD_HIDDEN|MAIN_SETCMD_BASE10,
-    "/SC", "CS5536 selection (0=auto, 1=first)", 0, MAIN_SETCMD_HIDDEN|MAIN_SETCMD_BASE10,
+    "/SC", "Geode selection (0=auto, 1=first)", 0, MAIN_SETCMD_HIDDEN|MAIN_SETCMD_BASE10,
     "/R", "Reset sound card driver", 0, MAIN_SETCMD_HIDDEN,
     "/P", "MPU-401 IO base (0=off, 1-FFFEh) [*]", 0x330, 0,
     "/MCOM", "MIDI output (0=off, 1-4=COM, 9=MPU interface without serial output, or 8-aligned base 100h-FFF8h)", 9, 0,
@@ -1966,7 +1966,7 @@ int main(int argc, char* argv[])
     MAIN_CPrintf(WHITE, "%s", GEODE_AUTHOR);
     MAIN_CPrintf(LIGHTGRAY, " | ");
     MAIN_CPrintf(WHITE, "%s\r\n", GEODE_URL);
-    MAIN_CPrintf(WHITE, "Sound Blaster emulation on AMD Geode LX / CS5536 for DOS.\r\n");
+    MAIN_CPrintf(WHITE, "Sound Blaster emulation on Geode CS5536 or experimental CS5535 for DOS.\r\n");
     MAIN_CPrintf(LIGHTGRAY, "Based on %s by crazii (https://github.com/crazii/SBEMU).\r\n", PROGNAME);
     MAIN_CPrintf(LIGHTGRAY, "Based on MPXPlay (drivers) and DOSBox (OPL-3 emulation).\r\n");
 #if SBGEODE_VERIFIED_COM1

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-/* AMD Geode CS5536 AC97 playback backend for SBEMU. */
+/* Geode AC97 playback: CS5536 and experimental CS5535. */
 
 #include "au_cards.h"
 
@@ -89,7 +89,8 @@ int GEODE_isr_context_failed(void)
 }
 
 static pci_device_s geode_devices[] = {
- {"CS5536", 0x1022, 0x2093, 0},
+ {"Geode CS5536", 0x1022, 0x2093, 0},
+ {"Geode CS5535 (experimental)", 0x100b, 0x002e, 0},
  {NULL, 0, 0, 0}
 };
 
@@ -271,8 +272,8 @@ static void GEODE_card_info(struct mpxplay_audioout_info_s *aui)
 {
  geode_card_s *card=aui->card_private_data;
  char text[100];
- sprintf(text,"Geode CS5536 AC97 at %4.4lX irq:%u, 48kHz S16LE stereo",
-         card->iobase,card->irq);
+ sprintf(text,"%s AC97 at %4.4lX irq:%u, 48kHz S16LE stereo",
+         card->pci_dev->device_name,card->iobase,card->irq);
  pds_textdisplay_printf(text);
 }
 
@@ -333,6 +334,8 @@ static int GEODE_detect(struct mpxplay_audioout_info_s *aui)
  aui->card_DMABUFF=card->pcm_buffer;
  aui->card_irq=(unsigned char)card->irq;
  aui->card_pci_dev=card->pci_dev;
+ /* Both names have static storage, including after /SCL closes the card. */
+ aui->card_handler->shortname=card->pci_dev->device_name;
  return 1;
 
 error:
@@ -616,7 +619,7 @@ int GEODE_telemetry_read(struct mpxplay_audioout_info_s *aui,
 }
 
 one_sndcard_info GEODE_sndcard_info={
- "Geode CS5536",
+ "Geode",
  SNDCARD_LOWLEVELHAND|SNDCARD_INT08_ALLOWED,
  NULL,
  NULL,

@@ -135,7 +135,7 @@ typedef struct au_cardconfig_v0154_s{
  unsigned int  card_mixer_values[AU_MIXCHANS_NUM];
 }au_cardinfo_s;*/
 
-// SBGEODE supports the CS5536 audio controller only.
+// Single Geode backend: CS5536 and experimental CS5535.
 #define AU_CARDS_LINK_PCI 1
 #define AU_CARDS_LINK_GEODE 1
 

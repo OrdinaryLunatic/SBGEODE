@@ -90,7 +90,7 @@ void AU_init(struct mpxplay_audioout_info_s *aui,struct mpxplay_audioout_info_s 
  if(!aui->card_handler->card_detect(aui)){
   aui->card_handler = NULL;
   if(!(aui->card_controlbits & AUINFOS_CARDCNTRLBIT_SILENT))
-   pds_textdisplay_printf("No usable AMD CS5536 audio controller found.");
+   pds_textdisplay_printf("No usable Geode CS5536 or CS5535 audio controller found.");
   return;
  }
  if(listing){
