@@ -25,6 +25,7 @@ for version in baseline fixed; do
         > "$dir/make.log" 2>&1 || { tail -30 "$dir/make.log"; exit 1; }
     cp "$dir/src/output/sbemu.exe" "$dir/SBGEODE.EXE"
     cp "$dir/src/link.map" "$dir/link.map"
+    if [[ $version == fixed ]]; then cp "$dir/src/output/xmslow.bin" "$dir/"; fi
     # The stripped map can omit even the main ISR after LTO. Force only
     # the link step, keeping SBGEODE.EXE and its map intact for emulation.
     make -C "$dir/src" -W output/xmslow_blob.o \
@@ -37,6 +38,9 @@ done
 diff -u <(grep '^Synth PCM SHA256' "$out/baseline/x86.log") \
         <(grep '^Synth PCM SHA256' "$out/fixed/x86.log")
 echo "PASS unchanged synth PCM"
+for test in xmslow xms_release dma_high pcm_chain voice_budget irq_idle mix_cost cost_decay vmpu_odd; do
+    python3 -B -u "$root/tests/$test.py" "$out/fixed" | tee "$out/fixed/$test.log"
+done
 python3 -B -u "$root/tests/vmpu_polyphony.py" "$out/fixed" | tee "$out/fixed/poly.log"
 python3 -B -u "$root/tests/irq_delivery.py" "$out/fixed" | tee "$out/fixed/irq.log"
 python3 -B -u "$root/tests/specific_eoi.py" "$out/fixed" | tee "$out/fixed/eoi.log"

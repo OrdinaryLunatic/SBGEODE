@@ -25,7 +25,7 @@ static uint8_t VDMA_Complete[8];
 // Reading status clears TC, but cannot rearm a spent single transfer.
 static uint8_t VDMA_Exhausted[8];
 static uint8_t VDMA_Masked[2];
-static const uint8_t VDMA_PortChannelMap[16] = //0x8x map
+static const int8_t VDMA_PortChannelMap[16] = //0x8x map
 {
     -1, 2, 3, 1, -1, -1, -1, 0,
     -1, 6, 7, 5, -1, -1, -1, 4,
@@ -201,7 +201,9 @@ void VDMA_Virtualize(int channel, int enable)
 uint32_t VDMA_GetAddress(int channel)
 {
     int size = channel <= 3 ? 1 : 2;
-    uint32_t page = VDMA_Addr[channel]&0xFF0000; //page not /2
+    // On the word controller A16 comes from address bit 15. Keep the
+    // complete page latch for readback, but only use A17..23 here.
+    uint32_t page = VDMA_Addr[channel] & (size == 1 ? 0xff0000u : 0xfe0000u);
     return (page | (VDMA_Addr[channel]&0xFFFF)*size); //addr reg for 16 bit is real addr/2.
 }
 

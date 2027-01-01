@@ -11,7 +11,7 @@ querying 26h. For a launcher that uses `NSEL` to scan from zero, pass
 
 | BX (hex) | Measurement |
 | --- | --- |
-| 1E | Mixer blocks where active VMPU voices suppressed software OPL. |
+| 1E | Mixer blocks where VMPU activity suppressed software OPL. |
 | 1F | Suppressed blocks with at least one held melodic or percussion gate. |
 | 20 | Suppressed blocks with only the OPL release tail pending. |
 | 21 | Suppressed blocks with rhythm mode enabled but no held gate. |
@@ -21,11 +21,12 @@ querying 26h. For a launcher that uses `NSEL` to scan from zero, pass
 | 25 | Key-off transitions within MIDI windows. |
 | 26 | Matched key-on and key-off transitions on the same gate within one MIDI window. |
 
-A MIDI window starts when the mixer skips enabled software OPL for active
-VMPU voices. A block that mixes both sources ends the window, as does a
+A MIDI window starts when the mixer skips enabled software OPL because
+VMPU is active. A block that mixes both sources ends the window, as does a
 block without active MIDI. Disabling VMPU, replacing the bank or resetting
 OPL ends it immediately. Empty blocks do not advance the measurement.
 A silent but active MIDI voice can still suppress OPL under load.
+In 1.0.4 a nonzero final frame awaiting interpolation also counts as MIDI activity.
 
 The gate counters track the key bit in registers B0h through B8h in both
 banks and the five percussion bits of BDh while rhythm mode is set. A
@@ -80,7 +81,7 @@ Losing only F8h, FAh, FBh, FCh or FEh leaves 48h unchanged because these message
 
 | BX (шестн.) | Что измеряется |
 | --- | --- |
-| 1E | Число блоков микшера, в которых активные голоса VMPU подавили программный синтез OPL. |
+| 1E | Число блоков микшера, в которых активность VMPU подавила программный синтез OPL. |
 | 1F | Число таких блоков хотя бы с одним активным сигналом включения мелодического канала или ударного инструмента. |
 | 20 | Число таких блоков, в которых оставалось только затухание звука OPL. |
 | 21 | Число таких блоков с включённым режимом ударных без активных сигналов включения. |
@@ -90,7 +91,7 @@ Losing only F8h, FAh, FBh, FCh or FEh leaves 48h unchanged because these message
 | 25 | Число переходов в состояние «выключено» в окнах MIDI. |
 | 26 | Число пар включения и последующего выключения одного и того же сигнала в пределах одного окна MIDI. |
 
-Окно MIDI начинается, когда микшер пропускает включённый программный OPL из-за активных голосов VMPU. Блок с обоими источниками или без активного MIDI завершает окно. Отключение VMPU, замена банка или сброс OPL закрывают окно сразу. Пустые блоки не увеличивают счётчики. Под нагрузкой даже беззвучный активный голос MIDI может подавлять OPL.
+Окно MIDI начинается, когда микшер пропускает включённый программный OPL из-за активности VMPU. Блок с обоими источниками или без активного MIDI завершает окно. Отключение VMPU, замена банка или сброс OPL закрывают окно сразу. Пустые блоки не увеличивают счётчики. Под нагрузкой даже беззвучный активный голос MIDI может подавлять OPL. В 1.0.4 последний ненулевой кадр, для которого ещё нужна интерполяция, также учитывается как активность MIDI.
 
 Счётчики отслеживают бит включения ноты в регистрах B0h–B8h обоих банков и пять битов ударных в регистре BDh при включённом режиме ударных. Повторная запись без изменения состояния сигнала не учитывается. События могут относиться к беззвучным голосам, спаренным каналам четырёхоператорного синтеза и записям при инициализации. По этим событиям нельзя установить, был бы слышен конкретный эффект.
 

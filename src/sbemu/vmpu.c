@@ -44,6 +44,22 @@ static inline uint32_t vmpu_tsc(void)
 
 static uint32_t vmpu_t0;                       /* ISR start */
 static uint32_t vmpu_period = VMPU_DEF_PERIOD; /* cycles per buffer period */
+// Preserve the fractional part of the 1/16 decay. Otherwise a cost
+// 1..15 cycles above a constant observation stays there indefinitely.
+static uint32_t VMPU_UpdateCost(uint32_t peak, uint32_t observed, uint8_t *remainder)
+{
+    if(observed >= peak)
+    {
+        *remainder = 0;
+        return observed;
+    }
+    uint32_t diff = peak - observed;
+    unsigned fraction = (diff & 15u) + *remainder;
+    *remainder = fraction & 15u;
+    return peak - (diff >> 4) - (fraction >> 4);
+}
+static uint8_t vmpu_mix_remainder, vmpu_voice_remainder;
+static uint32_t vmpu_mix_cost; // shared output work per half-rate frame
 static uint32_t vmpu_cost = VMPU_COST_INIT;    /* peak-held cost estimate */
 static int vmpu_isr_share = VMPU_ISR_SHARE;    /* /MSHARE: x/16 of the period for the VMPU part */
 static uint32_t vmpu_msg_cost;                 /* message cycles in this ISR */
@@ -688,10 +704,23 @@ void VMPU_BeginPeriod(uint32_t t0, uint32_t period_cycles)
 BOOL VMPU_IsActive()
 {
     if(!tsfrenderer) return FALSE;
-    fpu_save(fpu_buffer);
-    VMPU_Process_Messages(TRUE);
-    fpu_restore(fpu_buffer);
-    return !!tsf_active_voice_count(tsfrenderer);
+    // This probe runs in every audio IRQ. Incomplete messages cannot
+    // change the voices and checking playingPreset uses integer loads only.
+    if(midi_available_ptr)
+    {
+        fpu_save(fpu_buffer);
+        VMPU_Process_Messages(TRUE);
+        fpu_restore(fpu_buffer);
+    }
+#if SBEMU_VMPU_HALFRATE
+    // The last voice may already have stopped. Its last nonzero frame
+    // still feeds the interpolator (and is also the carry for an odd block).
+    if(vmpu_prev[0] || vmpu_prev[1]) return TRUE;
+#endif
+    for(int i = 0; i < tsfrenderer->voiceNum; ++i)
+        if(tsfrenderer->voices[i].playingPreset != -1)
+            return TRUE;
+    return FALSE;
 }
 
 /* Voice stealing by time: keep at most 'allowed' voices playing. The victim is
@@ -825,10 +854,22 @@ void VMPU_GenSamples(int16_t* pcm16, int samples, int freq, BOOL domix)
 {
     if (tsfrenderer)
     {
-        uint32_t trender;
+        uint32_t trender, shared = 0;
         int nvoices, frames, allowed;
         fpu_save(fpu_buffer);
-        VMPU_Process_Messages(TRUE);
+        if(midi_available_ptr) VMPU_Process_Messages(TRUE);
+#if SBEMU_VMPU_HALFRATE
+        // A frame carried from the previous block has already been rendered.
+        // Emit it before budgeting the remaining work, even for a single frame.
+        if (samples > 0 && vmpu_has_carry)
+        {
+            for (int c = 0; c < 2; ++c)
+                pcm16[c] = domix ? (int16_t)max(-32768, min(32767, pcm16[c] + vmpu_carry[c])) : vmpu_carry[c];
+            vmpu_has_carry = 0;
+            pcm16 += 2;
+            --samples;
+        }
+#endif
         // An ADPCM reference byte or a short resampler input may yield no PCM.
         // Keep processing MIDI, but skip voice limiting and the per-frame cost.
         if(samples <= 0)
@@ -837,7 +878,11 @@ void VMPU_GenSamples(int16_t* pcm16, int samples, int freq, BOOL domix)
             return;
         }
         nvoices = tsf_active_voice_count(tsfrenderer);
+#if SBEMU_VMPU_HALFRATE
         frames = (samples + 1) / 2;
+#else
+        frames = samples;
+#endif
         if(nvoices > (int)vmpu_t_voicesmax) vmpu_t_voicesmax = nvoices;
         int selected = nvoices;
         if(vmpu_ready && nvoices > VMPU_MIN_VOICES)
@@ -845,13 +890,22 @@ void VMPU_GenSamples(int16_t* pcm16, int samples, int freq, BOOL domix)
             uint32_t deadline = vmpu_period / 16 * vmpu_isr_share;
             uint32_t used = vmpu_tsc() - vmpu_t0;
             uint32_t left = used < deadline ? deadline - used : 0;
-            /* B = voices that fit in the time left. A stolen voice still renders one
-               64-frame block (fraction r of a full voice), so with N voices
-               S + r (N - S) <= B  =>  S = (B - r N) / (1 - r) */
-            int b = (int)(left / (vmpu_cost * (uint32_t)frames + 1));
-            int r16 = (int)(64 * 16 / (frames > 64 ? frames : 64)); //r in 1/16
-            allowed = r16 >= 16 ? b : (b * 16 - r16 * nvoices) / (16 - r16);
-            if(allowed > b) allowed = b;
+            // Count voice-frames before rounding to whole voices. With a
+            // 64-frame release, keeping S of N costs 64*N + (frames-64)*S.
+            // For a short period no release saves work until the next IRQ.
+            // Interpolation and stereo mix run once per frame, independent
+            // of polyphony. Reserve that cost once, including after a solo.
+            uint32_t mix = vmpu_mix_cost * (uint32_t)frames;
+            uint32_t work = left > mix ? (left - mix) / (vmpu_cost ? vmpu_cost : 1) : 0;
+            if(work >= (uint32_t)nvoices * frames)
+                allowed = nvoices;
+            else if(frames <= 64)
+                allowed = work / frames;
+            else
+            {
+                uint32_t tails = 64u * nvoices;
+                allowed = work > tails ? (work - tails) / (frames - 64) : 0;
+            }
             if(allowed < VMPU_MIN_VOICES) allowed = VMPU_MIN_VOICES;
             if(nvoices > allowed)
             {
@@ -869,18 +923,11 @@ void VMPU_GenSamples(int16_t* pcm16, int samples, int freq, BOOL domix)
         int done = 0;
         while (done < samples)
         {
-            if (vmpu_has_carry)
-            {
-                for (int c = 0; c < 2; ++c)
-                    pcm16[done*2+c] = domix ? (int16_t)max(-32768, min(32767, pcm16[done*2+c] + vmpu_carry[c])) : vmpu_carry[c];
-                vmpu_has_carry = 0;
-                ++done;
-                continue;
-            }
             int want = samples - done;
             int half = (want + 1) / 2;
             if (half > VMPU_HALF_CHUNK) half = VMPU_HALF_CHUNK;
             tsf_render_short(tsfrenderer, vmpu_half, half, 0);
+            uint32_t mix_start = vmpu_tsc();
             for (int j = 0; j < half; ++j)
             {
                 int16_t h[2] = { vmpu_half[j*2], vmpu_half[j*2+1] };
@@ -907,6 +954,7 @@ void VMPU_GenSamples(int16_t* pcm16, int samples, int freq, BOOL domix)
                     }
                 }
             }
+            shared += vmpu_tsc() - mix_start;
         }
 #else
         tsf_set_samplerate_output(tsfrenderer, freq);
@@ -916,9 +964,10 @@ void VMPU_GenSamples(int16_t* pcm16, int samples, int freq, BOOL domix)
         if(trender > vmpu_t_rendermax) vmpu_t_rendermax = trender;
         if(nvoices > 0)
         {   //cost per voice and frame: rises at once, decays slowly (peak hold)
-            uint32_t c = trender / ((uint32_t)nvoices * (uint32_t)frames);
-            if(c > vmpu_cost) vmpu_cost = c;
-            else vmpu_cost -= (vmpu_cost - c) / 16;
+            uint32_t m = min(shared / (uint32_t)frames, 65535u);
+            vmpu_mix_cost = VMPU_UpdateCost(vmpu_mix_cost, m, &vmpu_mix_remainder);
+            uint32_t c = (trender - shared) / ((uint32_t)nvoices * (uint32_t)frames);
+            vmpu_cost = VMPU_UpdateCost(vmpu_cost, c, &vmpu_voice_remainder);
         }
         fpu_restore(fpu_buffer);
     }

@@ -1085,7 +1085,7 @@ static void MAIN_XMSHold(void)
     uint32_t addr = MAIN_XMSCall(&r) ? ((uint32_t)r.w.dx<<16) | r.w.bx : 0xFFFFFFFFUL;
     memset(&r, 0, sizeof(r)); r.h.ah = 0x0D; r.w.dx = probe; MAIN_XMSCall(&r);
     memset(&r, 0, sizeof(r)); r.h.ah = 0x0A; r.w.dx = probe; MAIN_XMSCall(&r);
-    if(addr >= 16UL*1024*1024)
+    if(addr < 0x100000 || addr > 16UL*1024*1024 - 1024)
         return;
     uint32_t kb = (16UL*1024*1024 - addr) / 1024;
     memset(&r, 0, sizeof(r)); r.h.ah = 0x88; //XMS 3.0: EDX = total free KB
@@ -1109,8 +1109,9 @@ static void MAIN_XMSRelease(void)
         return;
     DPMI_REG r = {0};
     r.h.ah = 0x0A; r.w.dx = MAIN_XMSHoldHandle;
-    MAIN_XMSCall(&r);
-    MAIN_XMSHoldHandle = 0;
+    // Keep ownership on failure so a later cleanup can retry.
+    if(MAIN_XMSCall(&r))
+        MAIN_XMSHoldHandle = 0;
 }
 
 #ifdef __DJ2__
@@ -1943,9 +1944,16 @@ static int MAIN_Install(BOOL enableRM, BOOL enablePM)
             MAIN_CPrintf(LIGHTRED, "JEMM VCPI update failed or unconfirmed. Check VCPI separately.\n");
     }
 
-    if(MAIN_XMSHoldKB)
-        printf("XMS below 16 MB kept free for DMA buffers: %lu KB.\n", (unsigned long)MAIN_XMSHoldKB);
     MAIN_XMSRelease();
+    if(MAIN_XMSHoldHandle)
+        MAIN_XMSRelease(); // one bounded retry before going resident
+    if(MAIN_XMSHoldHandle)
+    {
+        MAIN_CPrintf(RED, "Cannot release temporary XMS block.\n");
+        return 1;
+    }
+    if(MAIN_XMSHoldKB)
+        printf("Temporary XMS reservation released: %lu KB.\n", (unsigned long)MAIN_XMSHoldKB);
 
 #ifdef __DJ2__
     if(MAIN_Options[OPT_XMSLOW].value && !MAIN_XMSLowInstall())
@@ -2768,7 +2776,11 @@ static void MAIN_Interrupt()
                 DMA_Addr = VDMA_GetAddress(dma);
                 //_LOG("DMACount: %d, DMAIndex:%d, DMA_Addr:%x\n",DMA_Count, DMA_Index, DMA_Addr);
             }
-        } while(VDMA_GetAuto(dma) && (pos < samples) && SBEMU_HasStarted());
+            else if(!VDMA_GetAuto(dma))
+                break; // preserve the cadence of a partial single-cycle block
+            // The guest may have rearmed a single-cycle transfer in its IRQ.
+            // An exhausted or masked controller already reports zero available.
+        } while(DMA_Count > 0 && pos < samples && SBEMU_HasStarted());
         //_LOG("digital end %d %d\n", samples, pos);
         //for(int i = pos; i < samples; ++i)
         //    MAIN_PCM[i*2+1] = MAIN_PCM[i*2] = 0;
@@ -2902,11 +2914,16 @@ static void MAIN_Interrupt()
         // Keep MIDI and PCM deadlines first. Admit a light melodic FM part
         // only in a normal period with at least 60% of the ISR budget left.
         if(opl_active && !fm_aui.fm && !MAIN_FMHoldoff && samples > 0 && samples <= 288 &&
-           MAIN_CPUMHz >= 350 && MAIN_TSC() - isr_t0 < 2400u * MAIN_CPUMHz)
+           MAIN_CPUMHz >= 350)
         {
             unsigned keys = OPL3EMU_IsActive();
             unsigned more = keys & (keys - 1);
-            if(!(keys & 0x80000000u) && !(more & (more - 1)))
+            more &= more - 1; // remove the first two melodic keys
+            unsigned third = more & (more - 1);
+            // Reserve another 0.9 ms of headroom for a third or fourth key.
+            if(!(keys & 0x80000000u) && !(third & (third - 1)) &&
+               (!more || MAIN_CPUMHz >= 450) &&
+               MAIN_TSC() - isr_t0 < (more ? 1500u : 2400u) * MAIN_CPUMHz)
             {
                 MAIN_MixFM(samples, opl_keyon, midivol_l, midivol_r, vol_l, vol_r);
                 mixed_fm = TRUE;

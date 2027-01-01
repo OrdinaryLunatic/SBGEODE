@@ -149,6 +149,8 @@ low_block:
     test ax,ax
     jz .reject
     mov byte [cs:pending],2
+    cmp dx,10h              ; reject invalid locks in conventional memory
+    jb .outside
     cmp dx,100h
     jae .outside
     shl dx,6

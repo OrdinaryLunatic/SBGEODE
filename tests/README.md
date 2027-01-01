@@ -33,6 +33,8 @@ bash tests/check_vmpu.sh --with-opl
 2. `check_vmpu.sh` builds `v1.0` in `baseline` and the working tree in `fixed`. The zero-frame test expects 30 divide errors on the control and none on the current build. The synthesized PCM hashes must match. The suite also checks TSR updates and recovery, AMIS, BLASTER, VDMA, EOP and [OPL and MIDI telemetry](opl_midi.md). The suite covers polling during oversized SysEx, a delayed Note Off on the last MPU command or read, concurrent FM and MIDI, simulated IRQ gaps, DMA wrap and failed mappings. The `--with-opl` option adds the FM runtime comparison.
 3. `tsr_reconfigure.py` checks AL, the MPU busy bit, delayed Note Off and SysEx, a lost clock inside running status, port changes while data is pending, THRE versus TEMT and protection of the UART divisor during MIDI and debug output in RM and PM. It uses a simulated UART. Verify actual FIFO depth independently before enabling `COM1_FIFO16=1`.
 
+The 1.0.4 tests run the embedded XMS filter and inject a failed release of the temporary reservation. They check address bit 16 on 16-bit DMA channels, single-cycle PCM restarted by the guest, SoundFont selection at one-cycle budget boundaries and shared stereo mixing costs, including convergence of the cost estimate and the absence of x87 saves for an incomplete MIDI message. `vmpu_odd.py` compares split and continuous output at the end of a short note, checks clipping in both directions and verifies that a buffered frame alone cannot trigger voice stealing. The XMS test uses the matching `xmslow.bin` copied by the script. Simulated clocks test decisions only.
+
 ## Repeating individual tests
 
 Replace the example path below with the directory printed after `Builds and logs in` on the first line of `check_vmpu.sh`. Keep the stripped `SBGEODE.EXE`, `link.map` and `symbols.txt` from the same build together. Check the SHA-256 of the executable because different builds can share a version string.
@@ -48,6 +50,9 @@ python3 -B tests/dsp_pending.py "$build/fixed"
 python3 -B tests/dma_pause.py "$build/fixed"
 python3 -B tests/pcm_history.py "$build/fixed"
 python3 -B tests/pcm_tail.py "$build/fixed"
+for t in xmslow xms_release dma_high pcm_chain voice_budget irq_idle mix_cost cost_decay vmpu_odd; do
+    python3 -B "tests/$t.py" "$build/fixed" || break
+done
 ```
 
 - The PIC checks cover IRQ 5, 7 and 9 on both `/VIRQ` routes, including ACK, EOI and the next DMA refill. The `irq_window.py` test installs the real-mode callback with two relocated HDPMI layouts and checks the pending far call, normal interrupt frame, signature mismatches and vector restoration.
@@ -93,6 +98,8 @@ bash tests/check_vmpu.sh --with-opl
 2. `check_vmpu.sh` собирает `v1.0` в каталоге `baseline`, а текущую рабочую копию в `fixed`. Тест обработки нулевого числа кадров ожидает 30 ошибок деления в контрольной версии и ни одной в текущей. Хеши синтезированного PCM должны совпасть. Набор тестов также проверяет изменение настроек TSR и восстановление после ошибок, AMIS, BLASTER, VDMA, EOP и [телеметрию OPL и MIDI](opl_midi.md#на-русском). Набор охватывает опрос при слишком длинном SysEx, досылку Note Off при последней команде или чтении MPU, совместное звучание FM и MIDI, имитацию пауз IRQ, переход через границу DMA и отказы отображения памяти. Параметр `--with-opl` добавляет сравнение работы FM-синтезатора.
 3. `tsr_reconfigure.py` проверяет AL, бит занятости MPU, отложенную передачу Note Off и SysEx, потерю тактового байта в команде с running status, смену порта при непустой очереди, различие THRE и TEMT и защиту делителя UART при выводе MIDI и отладки в RM и PM. Тест использует модель UART. Перед включением `COM1_FIFO16=1` отдельно проверьте фактическую вместимость FIFO.
 
+Тесты 1.0.4 выполняют встроенный фильтр XMS и моделируют отказ при освобождении временного блока. Они проверяют бит 16 адреса на 16-битных каналах DMA, повторный запуск одиночной передачи PCM из обработчика игры, отбор голосов SoundFont на границе бюджета в один такт, общие затраты на сведение стерео, сходимость оценки затрат и отсутствие сохранения x87 при неполном MIDI-сообщении. `vmpu_odd.py` сопоставляет непрерывный и блочный вывод в конце короткой ноты, проверяет ограничение уровня в обоих направлениях и отсутствие досрочного снятия голосов при выдаче одного готового кадра. Для теста XMS скрипт копирует соответствующий сборке `xmslow.bin`. Модельные часы проверяют только принимаемые решения.
+
 ### Повторный запуск отдельных тестов
 
 Замените путь в примере на каталог, который `check_vmpu.sh` выводит в первой строке после `Builds and logs in`. Храните вместе `SBGEODE.EXE` без отладочных символов, `link.map` и `symbols.txt` одной сборки. Сверяйте SHA-256 исполняемого файла, поскольку у разных сборок может совпадать строка версии.
@@ -108,6 +115,9 @@ python3 -B tests/dsp_pending.py "$build/fixed"
 python3 -B tests/dma_pause.py "$build/fixed"
 python3 -B tests/pcm_history.py "$build/fixed"
 python3 -B tests/pcm_tail.py "$build/fixed"
+for t in xmslow xms_release dma_high pcm_chain voice_budget irq_idle mix_cost cost_decay vmpu_odd; do
+    python3 -B "tests/$t.py" "$build/fixed" || break
+done
 ```
 
 - Проверки PIC охватывают IRQ 5, 7 и 9 при обоих вариантах `/VIRQ`, включая ACK, EOI и следующее пополнение буфера DMA. Тест `irq_window.py` устанавливает обработчик реального режима при двух вариантах размещения HDPMI и проверяет ожидающий дальний вызов, обычный кадр прерывания, несовпадение сигнатур и восстановление вектора.

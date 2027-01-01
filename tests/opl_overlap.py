@@ -41,10 +41,19 @@ for high in (False,True):
         e=[(m if tone==2 else 0)+(f if not high else 0) for m,f in zip(midi,fm)]
         print('busy',high,'tone',tone==2,'max',max(map(abs,y)),'suppressed',skipped,'error',max(abs(r-z) for r,z in zip(y,e)))
         assert y==e and skipped==8*high
-for keys,want in ((2,0),(3,1),(4,1)):
+for keys,want in ((2,0),(3,0),(4,0),(5,1),(8,1)):
     a=machine(p)
     a.note(True)
     for i in range(1,keys): a.reg_write(0xb0+i,0x31)
+    a.send(0x90,60,120)
+    a.tick()
+    print('melodic keys',keys,'skipped',a.query(30),'expected',want)
+    assert a.query(30)==want
+for mhz,want in ((349,1),(350,1),(449,1),(450,0)):
+    a=machine(p)
+    a.put(a.s['MAIN_CPUMHz'],mhz)
+    a.note(True)
+    for i in range(1,4): a.reg_write(0xb0+i,0x31)
     a.send(0x90,60,120)
     a.tick()
     assert a.query(30)==want
