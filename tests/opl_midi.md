@@ -26,7 +26,7 @@ VMPU is active. A block that mixes both sources ends the window, as does a
 block without active MIDI. Disabling VMPU, replacing the bank or resetting
 OPL ends it immediately. Empty blocks do not advance the measurement.
 A silent but active MIDI voice can still suppress OPL under load.
-In 1.0.4 a nonzero final frame awaiting interpolation also counts as MIDI activity.
+Starting with 1.0.4, a nonzero final frame awaiting interpolation also counts as MIDI activity.
 
 The gate counters track the key bit in registers B0h through B8h in both
 banks and the five percussion bits of BDh while rhythm mode is set. A
@@ -91,7 +91,7 @@ Losing only F8h, FAh, FBh, FCh or FEh leaves 48h unchanged because these message
 | 25 | Число переходов в состояние «выключено» в окнах MIDI. |
 | 26 | Число пар включения и последующего выключения одного и того же сигнала в пределах одного окна MIDI. |
 
-Окно MIDI начинается, когда микшер пропускает включённый программный OPL из-за активности VMPU. Блок с обоими источниками или без активного MIDI завершает окно. Отключение VMPU, замена банка или сброс OPL закрывают окно сразу. Пустые блоки не увеличивают счётчики. Под нагрузкой даже беззвучный активный голос MIDI может подавлять OPL. В 1.0.4 последний ненулевой кадр, для которого ещё нужна интерполяция, также учитывается как активность MIDI.
+Окно MIDI начинается, когда микшер пропускает включённый программный OPL из-за активности VMPU. Блок с обоими источниками или без активного MIDI завершает окно. Отключение VMPU, замена банка или сброс OPL закрывают окно сразу. Пустые блоки не увеличивают счётчики. Под нагрузкой даже беззвучный активный голос MIDI может подавлять OPL. Начиная с 1.0.4 последний ненулевой кадр, для которого ещё нужна интерполяция, также учитывается как активность MIDI.
 
 Счётчики отслеживают бит включения ноты в регистрах B0h–B8h обоих банков и пять битов ударных в регистре BDh при включённом режиме ударных. Повторная запись без изменения состояния сигнала не учитывается. События могут относиться к беззвучным голосам, спаренным каналам четырёхоператорного синтеза и записям при инициализации. По этим событиям нельзя установить, был бы слышен конкретный эффект.
 

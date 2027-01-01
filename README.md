@@ -6,7 +6,13 @@ On the Geode, the playback interrupt can arrive while DOS is busy changing video
 
 We checked the analog output of a **500 MHz Geode LX with a CS5536 and a Realtek ALC203 codec**. Recordings cover FM with digital effects, speech streamed from XMS, General MIDI through SoundFont banks, and tracker playback through the emulated DSP. [Hardware results by sound system](#audio-systems-exercised-on-hardware)
 
-[Download SBGEODE 1.0.4 for DOS](https://github.com/OrdinaryLunatic/SBGEODE/releases/download/v1.0.4/SBGEODE-1.0.4.zip) · [ZIP checksum](https://github.com/OrdinaryLunatic/SBGEODE/releases/download/v1.0.4/SHA256SUMS) · [Полная версия на русском](#на-русском)
+[Download SBGEODE 1.0.5 for DOS](https://github.com/OrdinaryLunatic/SBGEODE/releases/download/v1.0.5/SBGEODE-1.0.5.zip) · [ZIP checksum](https://github.com/OrdinaryLunatic/SBGEODE/releases/download/v1.0.5/SHA256SUMS) · [Полная версия на русском](#на-русском)
+
+## Changes in 1.0.5
+
+**SoundFont under load.** With the release time set to zero, the synthesizer uses a fade of about 10 ms. The mixer used to assume that the voice would finish within 64 internal frames. It now checks how many frames actually remain after Note Off, All Sound Off (CC120) or a new note in the same exclusive group. This helps the mixer stay within its time budget.
+
+**Voice selection.** When choosing which notes to shorten, the mixer reuses the last rendered gain only if it still matches the requested level. The voice limit, `/MSHARE` and all other defaults are unchanged. Dense passages can still shorten notes.
 
 ## Changes in 1.0.4
 
@@ -16,7 +22,7 @@ We checked the analog output of a **500 MHz Geode LX with a CS5536 and a Realtek
 
 **OPL with MIDI.** For blocks of up to 288 frames, the mixer can include up to 2 held melodic FM keys at 350 MHz or faster if less than 2.4 ms has elapsed since the interrupt began. At 450 MHz or faster it can include 3 or 4 keys if less than 1.5 ms has elapsed. Rhythm mode, more keys or overload protection can still suppress FM. Digital effects remain available.
 
-## Updating from 1.0.3, 1.0.2 or 1.0.1
+## Updating from 1.0.4, 1.0.3, 1.0.2 or 1.0.1
 
 **Geode AC’97.** The driver looks for the hardware-tested CS5536 (PCI `1022:2093`) first. Only if absent does it look for the CS5535 (PCI `100B:002E`). Both use the same driver. No special switch is needed. Installation stops if no matching controller is found or initialization fails. Other sound cards are unsupported. Software OPL, SoundFont and serial MIDI remain available.
 
@@ -137,7 +143,13 @@ We wrote the CS5536 AC’97 playback driver from scratch for SBGEODE, independen
 
 ## Audio systems exercised on hardware
 
-**1.0.4 on CS5536.** We compared 1.0.3 and 1.0.4 in 30 paired game runs on a 500 MHz Geode LX. These included 20 main comparisons, 5 repeats in reverse order and 5 comparisons with other SoundFont banks. The 60 recordings showed no capture discontinuities or clipping. Neither version reported a DMA pointer error or a rejected note group. Both reported 57 `EOP_ERR` events in total, with equal counts in each pair. The cause remains open.
+**1.0.5 on CS5536.** We compared 1.0.4 and 1.0.5 in 17 paired game and player scenarios on a 500 MHz Geode LX. All 34 recordings were free of capture interruptions and clipping. Neither version reported a DMA pointer error or a rejected note group. Each reported 31 `EOP_ERR` events, with equal counts in each pair. A separate video mode test produced gaps of 116–124 ms in both versions.
+
+Audio envelopes matched in 203 of 212 active windows. Each window was 2 seconds long. We required at least −65 dBFS in both recordings and a similarity score of at least 0.65. This comparison cannot verify every note.
+
+In the 11 SoundFont comparisons, the highest measured interrupt load fell from 73.28% to 70.59% of the audio period. The total number of note groups cut short rose from 5335 to 5459. This count includes notes already fading out. In a separate diagnostic run of Descent II with GUGS, the lead voice of each of the 1841 affected groups was already in its release phase. Results vary with the game and bank.
+
+**1.0.4 on CS5536.** We compared 1.0.3 and 1.0.4 in 30 paired game runs on a 500 MHz Geode LX. These included 20 main comparisons, 5 repeats in reverse order and 5 comparisons with other SoundFont banks. The 60 recordings showed no capture discontinuities or clipping. Neither version reported a DMA pointer error or a rejected note group. Both reported 57 `EOP_ERR` events in total, with equal counts in each pair. The cause of those events was not established in that comparison.
 
 In the 12 main General MIDI comparisons with GUGS, the number of note groups released early fell from 2723 to 2528 overall. Results varied by game and bank. In a separate synthetic test with 49152 Note On events per version, the number of skipped OPL blocks with held keys fell from 335 to 0. The recording confirmed 4 melodic FM voices together with MIDI before and after the load. These results do not guarantee uninterrupted FM in more complex arrangements.
 
@@ -200,17 +212,17 @@ In the 12 main General MIDI comparisons with GUGS, the number of note groups rel
 
 ## Package and source
 
-The DOS download includes `SBGEODE.EXE`, the ASCII quick start `SBGEODE.TXT`, the bilingual user guide `README.MD`, corresponding source and license notices. Use the accompanying `SHA256SUMS` to verify the ZIP. Inside the ZIP, `SHA256.TXT` verifies the individual files. The SHA-256 of `SBGEODE.EXE` in version 1.0.4 (420,352 bytes) is `bdca58e0c4dd890154386b374e0ab74a066729c5cc96f6f586ead9f9706c5148`.
+The DOS download includes `SBGEODE.EXE`, the ASCII quick start `SBGEODE.TXT`, the bilingual user guide `README.MD`, corresponding source and license notices. Use the accompanying `SHA256SUMS` to verify the ZIP. Inside the ZIP, `SHA256.TXT` verifies the individual files. The SHA-256 of `SBGEODE.EXE` in version 1.0.5 (420,352 bytes) is `2f80e15f48ec26ca36eeb11aead04d85b71e49e5f5299d88b63c216722768d39`.
 
 On Linux, run `sha256sum -c SHA256SUMS` next to the downloaded ZIP, then run `sha256sum -c SHA256.TXT` in the extracted directory. Preserve file names and line endings.
 
-To build it on Linux, extract `SOURCE.TAR` and enter `src/`, or open `src/` in the release checkout. With the DJGPP GCC 12.2.0 cross-toolchain and NASM 2.16.03 on your `PATH`, run `make -j8 VERSION=1.0.4`. The result is `output/sbemu.exe`, distributed as `SBGEODE.EXE`.
+To build it on Linux, extract `SOURCE.TAR` and enter `src/`, or open `src/` in the release checkout. With the DJGPP GCC 12.2.0 cross-toolchain and NASM 2.16.03 on your `PATH`, run `make -j8 VERSION=1.0.5`. The result is `output/sbemu.exe`, distributed as `SBGEODE.EXE`.
 
-**Optional COM1 build.** The supplied executable checks readiness for each byte. Only after physically verifying that the transmitter accepts 16 bytes after THRE on the dedicated port at 3F8h, you can build with `make -j8 VERSION=1.0.4 COM1_FIFO16=1`. This enables bursts of up to 16 bytes under 8N1 with IER=00h and IIR=C1h. These registers alone cannot prove capacity. A smaller FIFO can lose bytes. Repeat the check after replacing hardware. Rebuild without the option for general use.
+**Optional COM1 build.** The supplied executable checks readiness for each byte. Only after physically verifying that the transmitter accepts 16 bytes after THRE on the dedicated port at 3F8h, you can build with `make -j8 VERSION=1.0.5 COM1_FIFO16=1`. This enables bursts of up to 16 bytes under 8N1 with IER=00h and IIR=C1h. These registers alone cannot prove capacity. A smaller FIFO can lose bytes. Repeat the check after replacing hardware. Rebuild without the option for general use.
 
 ### Rebuilding and testing from Git
 
-See [tests/README.md](https://github.com/OrdinaryLunatic/SBGEODE/blob/v1.0.4/tests/README.md) for the host arithmetic checks, incremental build test and DJGPP/Unicorn suite. The working tree can produce a different executable with the same version label. Record the SHA-256 of the file you test.
+See [tests/README.md](https://github.com/OrdinaryLunatic/SBGEODE/blob/v1.0.5/tests/README.md) for the host arithmetic checks, incremental build test and DJGPP/Unicorn suite. The working tree can produce a different executable with the same version label. Record the SHA-256 of the file you test.
 
 ## Contributors
 
@@ -220,14 +232,14 @@ SBGEODE derives from crazii’s SBEMU, with shared audio code from MPXPlay, OPL 
 
 ## Interesting facts
 
-On December 31, 2026, **102 days** had passed since SBGEODE first played Sound Blaster audio on a physical Geode LX on September 20.
+On January 1, 2027, **103 days** had passed since SBGEODE first played Sound Blaster audio on a physical Geode LX on September 20, 2026.
 
-- **108 hours, 22 minutes and 46 seconds** of recorded audio. Listening to the entire archive without a break would take more than four days.
-- **3,882 unique recordings** from real hardware occupy **74.91 GB**.
-- **3,858 timed hardware runs** took **110 hours and 18 minutes** in total.
-- Testing for 1.0.4 added **84 runs** lasting **2 hours and 13 minutes** in total, including **30 paired game comparisons** with **60 recordings**.
+- **110 hours, 47 minutes and 54 seconds** of recorded audio. Listening to the entire archive without a break would take more than four days.
+- **3,985 unique recordings** from real hardware occupy **76.58 GB**.
+- **3,961 timed hardware runs** took **112 hours and 51 minutes** in total.
+- Testing for 1.0.5 added **103 timed runs** lasting **2 hours and 33 minutes** in total. The final comparison included **17 pairs** with **34 recordings**.
 
-The figures cover the sessions completed through December 31, 2026. Identical PCM streams count once. Run time includes diagnostics and failed attempts. It overlaps with recording time and excludes development work.
+The figures cover the sessions completed through January 1, 2027. Identical PCM streams count once. Run time includes diagnostics and failed attempts. It overlaps with recording time and excludes development work.
 
 ## На русском
 
@@ -237,7 +249,13 @@ The figures cover the sessions completed through December 31, 2026. Identical PC
 
 Звук проверен на аналоговом выходе **AMD Geode LX 500 МГц с контроллером CS5536 и кодеком Realtek ALC203**. В записях подтверждены FM-музыка с цифровыми эффектами, речь из XMS, General MIDI через банки SoundFont и воспроизведение трекерных модулей через эмулируемый DSP. [Результаты по звуковым системам](#проверка-звуковых-систем-на-реальном-железе)
 
-[Скачать SBGEODE 1.0.4 для DOS](https://github.com/OrdinaryLunatic/SBGEODE/releases/download/v1.0.4/SBGEODE-1.0.4.zip) · [Контрольная сумма ZIP](https://github.com/OrdinaryLunatic/SBGEODE/releases/download/v1.0.4/SHA256SUMS) · [English version](#sbgeode)
+[Скачать SBGEODE 1.0.5 для DOS](https://github.com/OrdinaryLunatic/SBGEODE/releases/download/v1.0.5/SBGEODE-1.0.5.zip) · [Контрольная сумма ZIP](https://github.com/OrdinaryLunatic/SBGEODE/releases/download/v1.0.5/SHA256SUMS) · [English version](#sbgeode)
+
+### Изменения в 1.0.5
+
+**SoundFont под нагрузкой.** При нулевом значении параметра синтезатор отводит на затухание голоса около 10 мс. Раньше микшер считал, что голос завершится за 64 внутренних кадра. Теперь после Note Off, All Sound Off (CC120) или новой ноты в той же исключающей группе он проверяет, сколько кадров действительно осталось. Это помогает микшеру уложиться в отведённое время.
+
+**Выбор голосов.** Когда микшер решает, какие ноты сократить, он повторно использует рассчитанное при синтезе усиление только при совпадении с запрошенным уровнем. Предел голосов, `/MSHARE` и остальные настройки по умолчанию не изменились. В плотных пассажах ноты по-прежнему могут обрываться раньше времени.
 
 ### Изменения в 1.0.4
 
@@ -247,7 +265,7 @@ The figures cover the sessions completed through December 31, 2026. Identical PC
 
 **OPL вместе с MIDI.** В блоках до 288 кадров микшер может воспроизводить до 2 удерживаемых мелодических клавиш FM на процессоре от 350 МГц, если с начала прерывания прошло менее 2,4 мс. На процессоре от 450 МГц возможны 3 или 4 клавиши, если прошло менее 1,5 мс. Режим ритма, большее число клавиш или защита от перегрузки по-прежнему могут подавлять FM. Цифровые эффекты остаются доступны.
 
-### Обновление с версии 1.0.3, 1.0.2 или 1.0.1
+### Обновление с версии 1.0.4, 1.0.3, 1.0.2 или 1.0.1
 
 **Geode AC’97.** Сначала драйвер ищет проверенный на оборудовании CS5536 (PCI `1022:2093`). Только при его отсутствии он ищет CS5535 (PCI `100B:002E`). Оба контроллера используют один драйвер. Специальный ключ не нужен. Если подходящего контроллера нет или инициализация завершилась ошибкой, установка прекращается. Другие звуковые карты не поддерживаются. Программный OPL, SoundFont и последовательный вывод MIDI сохранены.
 
@@ -368,7 +386,13 @@ SBGEODE.EXE /T=6
 
 ### Проверка звуковых систем на реальном железе
 
-**1.0.4 на CS5536.** На Geode LX 500 МГц мы сравнили 1.0.3 и 1.0.4 в 30 парных игровых сценариях. Провели 20 основных сравнений, 5 повторов с обратным порядком запуска версий и 5 сравнений с другими банками SoundFont. В 60 записях не было разрывов захвата и клиппинга. В обеих версиях отсутствовали ошибки указателя DMA и отказы в приёме групп нот. Каждая версия зарегистрировала суммарно 57 событий `EOP_ERR`, в каждой паре их число совпало. Причина остаётся открытой.
+**1.0.5 на CS5536.** На Geode LX 500 МГц мы сравнили 1.0.4 и 1.0.5 в 17 парных сценариях с играми и проигрывателями. Во всех 34 записях не было разрывов захвата и клиппинга. Ни одна версия не зарегистрировала ошибок указателя DMA или отказов в приёме групп нот. Обе зарегистрировали по 31 событию `EOP_ERR`, в каждой паре их число совпало. При отдельной проверке смены видеорежима у обеих версий возникали провалы звука на 116–124 мс.
+
+Огибающие сигнала совпали в 203 из 212 активных окон. Длительность каждого окна составляла 2 секунды. Порог уровня для обеих записей составлял −65 дБFS, порог сходства — 0,65. Такое сравнение не позволяет проверить каждую ноту.
+
+В 11 сравнениях с SoundFont максимальная измеренная нагрузка обработчика прерывания снизилась с 73,28% до 70,59% звукового периода. Суммарное число досрочно снятых групп нот выросло с 5335 до 5459. Счётчик учитывает и уже затухающие ноты. В отдельном диагностическом запуске Descent II с банком GUGS головной голос каждой из 1841 затронутой группы уже находился в фазе затухания после отпускания. Результат зависит от игры и банка.
+
+**1.0.4 на CS5536.** На Geode LX 500 МГц мы сравнили 1.0.3 и 1.0.4 в 30 парных игровых сценариях. Провели 20 основных сравнений, 5 повторов с обратным порядком запуска версий и 5 сравнений с другими банками SoundFont. В 60 записях не было разрывов захвата и клиппинга. В обеих версиях отсутствовали ошибки указателя DMA и отказы в приёме групп нот. Каждая версия зарегистрировала суммарно 57 событий `EOP_ERR`, в каждой паре их число совпало. Причину этих событий в том сравнении не установили.
 
 В 12 основных сравнениях General MIDI с банком GUGS суммарное число досрочно снятых групп нот снизилось с 2723 до 2528. Результат зависел от игры и банка. В отдельном синтетическом тесте с 49152 событиями Note On на версию число пропущенных блоков OPL с удерживаемыми клавишами снизилось с 335 до 0. Запись подтвердила одновременное звучание 4 мелодических голосов FM и MIDI до и после нагрузки. В более сложных партиях прерывания FM по-прежнему возможны.
 
@@ -414,7 +438,7 @@ SBGEODE.EXE /T=6
 
 | Проявление | Причина и что можно сделать |
 | --- | --- |
-| FM прерывается во время воспроизведения MIDI | Пока звучат голоса SoundFont, SBGEODE отдаёт им приоритет перед программным OPL. Выберите в приложении один источник музыки. Цифровые эффекты могут звучать с любым из них. |
+| FM прерывается во время воспроизведения MIDI | Пока активны голоса SoundFont, SBGEODE отдаёт им приоритет перед программным OPL. Выберите в приложении один источник музыки. Цифровые эффекты могут звучать с любым из них. |
 | Ноты MIDI запаздывают или обрываются | При большой очереди события могут запаздывать. Если времени на синтез не хватает, драйвер снимает голоса ещё до достижения предела полифонии. Прежде чем повышать предел, попробуйте более простой банк и проверьте `/MSHARE`. |
 | Короткий провал звука совпадает со сменой видеорежима | Вызов видео-BIOS может занять больше времени, чем покрывает буфер воспроизведения длительностью 24 мс. Во время переключения непрерывный звук не гарантирован. |
 | На старом драйвере проигрыватель XM завершается с исключением 06 (недопустимый код операции) | Обновите драйвер и перезагрузите DOS. В затронутых сборках HDPMI32i версия 1.0.2 сохраняет адрес вызова процедуры реального режима при прерывании от звукового контроллера. Для защиты требуется 96 байт памяти DOS. Менять BIOS или менеджер памяти не нужно. |
@@ -430,17 +454,17 @@ SBGEODE.EXE /T=6
 
 ### Комплект поставки и исходный код
 
-В архиве для DOS находятся `SBGEODE.EXE`, краткая инструкция `SBGEODE.TXT` в ASCII, двуязычное руководство `README.MD`, соответствующие исходники и тексты лицензий. Приложенный файл `SHA256SUMS` позволяет проверить ZIP целиком, а `SHA256.TXT` внутри архива — каждый файл по отдельности. SHA-256 файла `SBGEODE.EXE` из версии 1.0.4 (420 352 байт) — `bdca58e0c4dd890154386b374e0ab74a066729c5cc96f6f586ead9f9706c5148`.
+В архиве для DOS находятся `SBGEODE.EXE`, краткая инструкция `SBGEODE.TXT` в ASCII, двуязычное руководство `README.MD`, соответствующие исходники и тексты лицензий. Приложенный файл `SHA256SUMS` позволяет проверить ZIP целиком, а `SHA256.TXT` внутри архива — каждый файл по отдельности. SHA-256 файла `SBGEODE.EXE` из версии 1.0.5 (420 352 байт) — `2f80e15f48ec26ca36eeb11aead04d85b71e49e5f5299d88b63c216722768d39`.
 
 В Linux выполните `sha256sum -c SHA256SUMS` рядом со скачанным ZIP, затем `sha256sum -c SHA256.TXT` в каталоге распаковки. Сохраните имена файлов и окончания строк.
 
-Для сборки под Linux распакуйте `SOURCE.TAR` и перейдите в `src/` либо откройте `src/` в рабочей копии релиза. Добавьте кросс-компилятор DJGPP GCC 12.2.0 и NASM 2.16.03 в `PATH` и выполните `make -j8 VERSION=1.0.4`. Результат сборки — `output/sbemu.exe`, в релизе он называется `SBGEODE.EXE`.
+Для сборки под Linux распакуйте `SOURCE.TAR` и перейдите в `src/` либо откройте `src/` в рабочей копии релиза. Добавьте кросс-компилятор DJGPP GCC 12.2.0 и NASM 2.16.03 в `PATH` и выполните `make -j8 VERSION=1.0.5`. Результат сборки — `output/sbemu.exe`, в релизе он называется `SBGEODE.EXE`.
 
-**Отдельная сборка для COM1.** Готовый исполняемый файл проверяет готовность перед каждым байтом. Только после физической проверки, что передатчик выделенного порта 3F8h принимает 16 байтов после THRE, можно собрать драйвер командой `make -j8 VERSION=1.0.4 COM1_FIFO16=1`. В режиме 8N1 при IER=00h и IIR=C1h разрешается передача до 16 байтов за раз. Одни только значения регистров не подтверждают вместимость. При меньшем FIFO возможна потеря байтов. После замены оборудования повторите проверку. Для обычного использования пересоберите без этого параметра.
+**Отдельная сборка для COM1.** Готовый исполняемый файл проверяет готовность перед каждым байтом. Только после физической проверки, что передатчик выделенного порта 3F8h принимает 16 байтов после THRE, можно собрать драйвер командой `make -j8 VERSION=1.0.5 COM1_FIFO16=1`. В режиме 8N1 при IER=00h и IIR=C1h разрешается передача до 16 байтов за раз. Одни только значения регистров не подтверждают вместимость. При меньшем FIFO возможна потеря байтов. После замены оборудования повторите проверку. Для обычного использования пересоберите без этого параметра.
 
 #### Сборка и проверка из Git
 
-В [tests/README.md](https://github.com/OrdinaryLunatic/SBGEODE/blob/v1.0.4/tests/README.md#на-русском) описаны проверки арифметики, зависимостей сборки и тесты DJGPP в Unicorn. Локальная сборка может отличаться от опубликованной при той же строке версии. Записывайте SHA-256 проверяемого файла.
+В [tests/README.md](https://github.com/OrdinaryLunatic/SBGEODE/blob/v1.0.5/tests/README.md#на-русском) описаны проверки арифметики, зависимостей сборки и тесты DJGPP в Unicorn. Локальная сборка может отличаться от опубликованной при той же строке версии. Записывайте SHA-256 проверяемого файла.
 
 ### Участники проекта
 
@@ -450,11 +474,11 @@ OrdinaryLunatic разработал SBGEODE при участии Claude, ChatG
 
 ### Интересные факты
 
-31 декабря 2026 года исполнилось **102 дня** с момента, когда SBGEODE впервые воспроизвёл звук Sound Blaster на физическом Geode LX. Это произошло 20 сентября.
+1 января 2027 года исполнилось **103 дня** с момента, когда SBGEODE впервые воспроизвёл звук Sound Blaster на физическом Geode LX. Это произошло 20 сентября 2026 года.
 
-- **108 часов 22 минуты 46 секунд** записанного звука. На прослушивание всего архива без перерыва ушло бы больше четырёх суток.
-- **3 882 уникальные записи** с реального оборудования занимают **74,91 ГБ**.
-- **3 858 прогонов с замером времени** на реальном оборудовании заняли в сумме **110 часов 18 минут**.
-- При проверке 1.0.4 добавились **84 прогона** общей длительностью **2 часа 13 минут**, включая **30 парных игровых сравнений** с **60 записями**.
+- **110 часов 47 минут 54 секунды** записанного звука. На прослушивание всего архива без перерыва ушло бы больше четырёх суток.
+- **3 985 уникальных записей** с реального оборудования занимают **76,58 ГБ**.
+- За **3 961 прогон с замером времени** на реальном оборудовании набралось **112 часов 51 минута**.
+- При проверке 1.0.5 добавились **103 прогона с замером времени** общей длительностью **2 часа 33 минуты**. Итоговое сравнение включало **17 пар** с **34 записями**.
 
-Статистика охватывает испытания, завершённые по 31 декабря 2026 года включительно. Одинаковые потоки PCM учитывались один раз. В общее время прогонов включены диагностические запуски и неудачные попытки. Время прогонов частично совпадает с длительностью записей и не включает работу над кодом.
+Статистика охватывает испытания, завершённые по 1 января 2027 года включительно. Одинаковые потоки PCM учитывались один раз. В общее время прогонов включены диагностические запуски и неудачные попытки. Время прогонов частично совпадает с длительностью записей и не включает работу над кодом.

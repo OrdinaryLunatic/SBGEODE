@@ -768,12 +768,15 @@ static int VMPU_LimitVoices(int active, int allowed, BOOL immediate)
         score[i] = -1.0f;
         if(v->playingPreset == -1)
             continue;
-        if(!immediate && v->ampenv.segment >= TSF_SEGMENT_RELEASE && v->ampenv.parameters.release <= VMPU_STEAL_RELEASE * 1.01f)
-        {   //already being stolen: ends within this block
+        if(!immediate && v->ampenv.segment >= TSF_SEGMENT_RELEASE && v->ampenv.samplesUntilNextSegment <= TSF_RENDER_EFFECTSAMPLEBLOCK)
+        {   //Fits the reserved tail. A zero parameter alone means a 10 ms TSF release.
             --active;
             continue;
         }
-        score[i] = (v->ampenv.segment < TSF_SEGMENT_HOLD ? 1.0f : v->ampenv.level) * tsf_decibelsToGain(v->noteGainDB);
+        // Reuse a matching render gain without changing the cache of a new or modulated voice.
+        float gain = v->memoGainOk && v->memoGainDB == v->noteGainDB ?
+                     v->memoGain : tsf_decibelsToGain(v->noteGainDB);
+        score[i] = (v->ampenv.segment < TSF_SEGMENT_HOLD ? 1.0f : v->ampenv.level) * gain;
         if(v->ampenv.segment >= TSF_SEGMENT_RELEASE)
             score[i] *= 0.5f; //a tail goes before a held note
     }
