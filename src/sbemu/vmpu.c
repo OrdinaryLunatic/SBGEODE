@@ -62,6 +62,7 @@ static uint8_t vmpu_mix_remainder, vmpu_voice_remainder;
 static uint32_t vmpu_mix_cost; // shared output work per half-rate frame
 static uint32_t vmpu_cost = VMPU_COST_INIT;    /* peak-held cost estimate */
 static int vmpu_isr_share = VMPU_ISR_SHARE;    /* /MSHARE: x/16 of the period for the VMPU part */
+static bool vmpu_rendered, vmpu_first_queue;
 static uint32_t vmpu_msg_cost;                 /* message cycles in this ISR */
 static BOOL vmpu_ready;                        /* VMPU_BeginPeriod() seen */
 
@@ -554,7 +555,7 @@ static tsf* tsf_load_linear_memory(uint32_t linear_mem, int size)
 	return tsf_load(&stream);
 }
 
-static int VMPU_LimitVoices(int active, int allowed, BOOL immediate);
+static int VMPU_LimitVoices(int active, int allowed, BOOL immediate, int frames, uint32_t work);
 
 static void VMPU_ClearState(void)
 {
@@ -562,6 +563,7 @@ static void VMPU_ClearState(void)
     midi_in_sysex = bReset = false;
     midi_mpu_status = 0x80;
     vmpu_ready = FALSE;
+    vmpu_rendered = vmpu_first_queue = false;
     vmpu_msg_cost = 0;
 #if SBEMU_VMPU_HALFRATE
     vmpu_has_carry = 0;
@@ -602,7 +604,7 @@ static void VMPU_SetLimit(int limit)
     if(limit < f->voiceNum)
     {
         int active = tsf_active_voice_count(f);
-        if(active > limit) VMPU_LimitVoices(active, limit, TRUE);
+        if(active > limit) VMPU_LimitVoices(active, limit, TRUE, 0, 0);
         int dst = 0;
         for(int i = 0; i < f->voiceNum; ++i)
             if(f->voices[i].playingPreset != -1)
@@ -695,6 +697,7 @@ void VMPU_SetIsrShare(int sixteenths)
 void VMPU_BeginPeriod(uint32_t t0, uint32_t period_cycles)
 {
     vmpu_t0 = t0;
+    vmpu_first_queue = !vmpu_rendered && midi_available_ptr != 0;
     vmpu_msg_cost = 0;
     if(period_cycles)
         vmpu_period = period_cycles;
@@ -723,7 +726,8 @@ BOOL VMPU_IsActive()
     return FALSE;
 }
 
-/* Voice stealing by time: keep at most 'allowed' voices playing. The victim is
+/* Voice stealing by time: if natural releases do not fit, keep at most
+   'allowed' voices playing. The victim is
    the quietest note (envelope level x note gain; whole note-ons, so layered
    regions of one note leave together and the stereo image holds). A note is
    as loud as its loudest layer, and a layer still in its delay or attack
@@ -753,8 +757,9 @@ static void VMPU_Sift(uint16_t *heap, const float *score, int root, int count)
     heap[root] = first;
 }
 
-static int VMPU_LimitVoices(int active, int allowed, BOOL immediate)
+static int VMPU_LimitVoices(int active, int allowed, BOOL immediate, int frames, uint32_t work)
 {
+    uint32_t demand = (uint32_t)active * frames;
     float score[VMPU_POOL_SIZE];
     unsigned char extra[VMPU_POOL_SIZE], head[VMPU_POOL_SIZE];
     uint16_t slot[VMPU_POOL_SIZE]; // 0xffff leaves index 255 usable
@@ -768,10 +773,23 @@ static int VMPU_LimitVoices(int active, int allowed, BOOL immediate)
         score[i] = -1.0f;
         if(v->playingPreset == -1)
             continue;
-        if(!immediate && v->ampenv.segment >= TSF_SEGMENT_RELEASE && v->ampenv.samplesUntilNextSegment <= TSF_RENDER_EFFECTSAMPLEBLOCK)
-        {   //Fits the reserved tail. A zero parameter alone means a 10 ms TSF release.
-            --active;
-            continue;
+        if(!immediate && v->ampenv.segment >= TSF_SEGMENT_RELEASE)
+        {
+            // TSF finishes a release at the end of an effects block. Round
+            // up before crediting frames the voice will never render.
+            const unsigned block = TSF_RENDER_EFFECTSAMPLEBLOCK;
+            unsigned left = v->ampenv.samplesUntilNextSegment;
+            if(!left) left = 1;
+            if(left < (unsigned)frames)
+            {
+                unsigned end = (left + block - 1) / block * block;
+                if(end < (unsigned)frames) demand -= frames - end;
+            }
+            if(left <= block)
+            {
+                --active;
+                continue;
+            }
         }
         // Reuse a matching render gain without changing the cache of a new or modulated voice.
         float gain = v->memoGainOk && v->memoGainDB == v->noteGainDB ?
@@ -780,6 +798,9 @@ static int VMPU_LimitVoices(int active, int allowed, BOOL immediate)
         if(v->ampenv.segment >= TSF_SEGMENT_RELEASE)
             score[i] *= 0.5f; //a tail goes before a held note
     }
+    // Only bypass selection when all layers fit. Otherwise retain the
+    // conservative steal budget, without crediting any release twice.
+    if(active <= allowed || (!immediate && demand <= work)) return active;
     //every layer takes the level of the loudest layer of its note (open-addressed table keyed by playIndex)
     memset(slot, 0xff, sizeof(slot));
     for(int i = 0; i < n; ++i)
@@ -804,7 +825,6 @@ static int VMPU_LimitVoices(int active, int allowed, BOOL immediate)
             if(head[i] == i) slot[groups++] = i;
             else ++extra[head[i]];
         }
-    if(active <= allowed) return active;
     for(int i = groups/2; i > 0; --i)
         VMPU_Sift(slot, score, i-1, groups);
     while(active > allowed && groups)
@@ -900,6 +920,22 @@ void VMPU_GenSamples(int16_t* pcm16, int samples, int freq, BOOL domix)
             // of polyphony. Reserve that cost once, including after a solo.
             uint32_t mix = vmpu_mix_cost * (uint32_t)frames;
             uint32_t work = left > mix ? (left - mix) / (vmpu_cost ? vmpu_cost : 1) : 0;
+#if SBEMU_VMPU_HALFRATE
+            // No MIDI history precedes the first attack. If a late refill
+            // spans at least 1.5 periods and would steal voices, start near
+            // the end, keeping 4..6 ms for synthesis. Preserve earlier PCM.
+            // The normal limiter still applies if even 4 ms cannot fit.
+            if(vmpu_first_queue && !vmpu_rendered && freq == 48000 &&
+               samples >= 432 && work < (uint32_t)nvoices * frames)
+            {
+                unsigned fit = work / (unsigned)nvoices;
+                frames = fit >= 144 ? 144 : fit < 96 ? 96 : (int)fit;
+                int prefix = samples - frames * 2;
+                if(!domix) memset(pcm16, 0, prefix*2*sizeof(*pcm16));
+                pcm16 += prefix*2;
+                samples = frames * 2;
+            }
+#endif
             if(work >= (uint32_t)nvoices * frames)
                 allowed = nvoices;
             else if(frames <= 64)
@@ -912,10 +948,11 @@ void VMPU_GenSamples(int16_t* pcm16, int samples, int freq, BOOL domix)
             if(allowed < VMPU_MIN_VOICES) allowed = VMPU_MIN_VOICES;
             if(nvoices > allowed)
             {
-                selected = VMPU_LimitVoices(nvoices, allowed, FALSE);
+                selected = VMPU_LimitVoices(nvoices, allowed, FALSE, frames, work);
                 nvoices = tsf_active_voice_count(tsfrenderer);
             }
         }
+        if(nvoices) vmpu_rendered = true;
         if(selected > (int)vmpu_t_after) vmpu_t_after = selected;
         trender = vmpu_tsc();
 #if SBEMU_VMPU_HALFRATE

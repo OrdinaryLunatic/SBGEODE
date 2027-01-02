@@ -38,7 +38,7 @@ done
 diff -u <(grep '^Synth PCM SHA256' "$out/baseline/x86.log") \
         <(grep '^Synth PCM SHA256' "$out/fixed/x86.log")
 echo "PASS unchanged synth PCM"
-for test in xmslow xms_release dma_high pcm_chain voice_budget irq_idle mix_cost cost_decay vmpu_odd release_budget; do
+for test in xmslow xms_release dma_high pcm_chain voice_budget irq_idle mix_cost cost_decay vmpu_odd release_budget natural_release controller_reset period_recovery first_irq; do
     python3 -B -u "$root/tests/$test.py" "$out/fixed" | tee "$out/fixed/$test.log"
 done
 python3 -B -u "$root/tests/vmpu_polyphony.py" "$out/fixed" | tee "$out/fixed/poly.log"

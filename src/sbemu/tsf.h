@@ -2417,8 +2417,8 @@ TSFDEF int tsf_channel_midi_control(tsf* f, int channel, int controller, int con
 			c->midiData = 0;
 			c->midiModWheel = 0;
 			tsf_channel_set_volume(f, channel, TSF_POWF((c->midiVolume / 16383.0f) * (c->midiExpression / 16383.0f), 3.0f));
-			tsf_channel_set_pitchrange(f, channel, 2.0f);
-			tsf_channel_set_tuning(f, channel, 0);
+			// Center pitch bend. Deselecting the RPN keeps its range and tuning.
+			tsf_channel_set_pitchwheel(f, channel, 8192);
 			tsf_channel_set_sustain(f, channel, 0);
 			tsf_channel_set_mod_wheel(f, channel, 0);
 			tsf_channel_set_pressure(f, channel, 0.0f);

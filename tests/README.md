@@ -35,6 +35,14 @@ bash tests/check_vmpu.sh --with-opl
 
 The 1.0.5 test `release_budget.py` checks the remaining release time after Note Off, All Sound Off and exclusive group changes. It covers the 10 ms fallback for a zero release parameter, short tails, odd buffer sizes and four polyphony limits. The forced budget models an overloaded period.
 
+`controller_reset.py` checks all 16 SoundFont channels. CC121 centers pitch bend on its channel. The queued MPU Stop command resets controllers on all channels. Both keep the configured bend range and tuning. The test measures the sounding note and the next one, and checks volume, pan and RPN deselection.
+
+The `period_recovery.py` test shifts one IRQ across a 32-interval boundary. The VMPU budget estimate falls immediately on a lower average. A rise requires eight consecutive higher averages, uses their minimum and is limited to 1/64 of the nominal period per step. A timing discontinuity restarts the recovery window. The test checks the resulting voice count.
+
+The `first_irq.py` test queues 19 voices at the start of playback. When the first refill at 48 kHz requests at least 432 frames and the full render would cost voices, the synth starts in the final 192 to 288 frames. This can delay the first attack by the length of the preceding part, 6.5 ms in the 538-frame test. The test compares the preserved PCM prefix and the next two periods and checks light and already sounding voices and the time limit.
+
+The 1.0.6 test `natural_release.py` compares the PCM and surviving voices with an unlimited render when natural releases fit the period. It checks one or two layers per note, quiet attacks and a budget one voice-frame below the required amount.
+
 The 1.0.4 tests run the embedded XMS filter and inject a failed release of the temporary reservation. They check address bit 16 on 16-bit DMA channels, single-cycle PCM restarted by the guest, SoundFont selection at one-cycle budget boundaries and shared stereo mixing costs, including convergence of the cost estimate and the absence of x87 saves for an incomplete MIDI message. `vmpu_odd.py` compares split and continuous output at the end of a short note, checks clipping in both directions and verifies that a buffered frame alone cannot trigger voice stealing. The XMS test uses the matching `xmslow.bin` copied by the script. Simulated clocks test decisions only.
 
 ## Repeating individual tests
@@ -52,7 +60,7 @@ python3 -B tests/dsp_pending.py "$build/fixed"
 python3 -B tests/dma_pause.py "$build/fixed"
 python3 -B tests/pcm_history.py "$build/fixed"
 python3 -B tests/pcm_tail.py "$build/fixed"
-for t in xmslow xms_release dma_high pcm_chain voice_budget irq_idle mix_cost cost_decay vmpu_odd release_budget; do
+for t in xmslow xms_release dma_high pcm_chain voice_budget irq_idle mix_cost cost_decay vmpu_odd release_budget natural_release controller_reset period_recovery first_irq; do
     python3 -B "tests/$t.py" "$build/fixed" || break
 done
 ```
@@ -102,6 +110,14 @@ bash tests/check_vmpu.sh --with-opl
 
 Тест версии 1.0.5 `release_budget.py` проверяет остаток затухания после Note Off, All Sound Off и смены нот в одной исключающей группе. Он охватывает подстановку 10 мс при нулевом параметре затухания, короткие затухания, нечётные размеры буфера и четыре предела полифонии. Принудительный бюджет моделирует перегруженный период.
 
+Тест `controller_reset.py` охватывает все 16 каналов SoundFont. CC121 возвращает колесо высоты тона в центр на своём канале. Команда Stop из очереди MPU сбрасывает контроллеры на всех каналах. Обе команды сохраняют заданный диапазон изменения высоты тона и настройку строя. Тест измеряет частоту текущей и следующей ноты, проверяет громкость, панораму и отмену выбора RPN.
+
+Тест `period_recovery.py` сдвигает одно прерывание через границу блоков по 32 интервала. При меньшем среднем значении оценка периода для бюджета VMPU снижается сразу. Для увеличения нужны восемь последовательных средних выше текущей оценки. Берётся их минимум, шаг ограничен 1/64 номинального периода. После разрыва отсчёт восстановления начинается заново. Тест проверяет итоговое число голосов.
+
+Тест `first_irq.py` ставит в очередь 19 голосов при запуске. Если первое заполнение при 48 кГц требует не менее 432 кадров и для синтеза всего блока пришлось бы снять голоса, синтез начинается в последних 192–288 кадрах. Первая атака может сдвинуться на длину начальной части блока, в тесте на 538 кадров это 6,5 мс. Тест сравнивает сохранённую начальную часть PCM и два следующих периода, проверяет малую нагрузку, уже звучащие голоса и ограничение времени.
+
+Тест версии 1.0.6 `natural_release.py` сравнивает PCM и оставшиеся голоса с результатом синтеза без ограничения, когда естественные затухания укладываются в период. Проверяются один или два слоя на ноту, тихие атаки и бюджет на один кадр одного голоса меньше необходимого.
+
 Тесты 1.0.4 выполняют встроенный фильтр XMS и моделируют отказ при освобождении временного блока. Они проверяют бит 16 адреса на 16-битных каналах DMA, повторный запуск одиночной передачи PCM из обработчика игры, отбор голосов SoundFont на границе бюджета в один такт, общие затраты на сведение стерео, сходимость оценки затрат и отсутствие сохранения x87 при неполном MIDI-сообщении. `vmpu_odd.py` сопоставляет непрерывный и блочный вывод в конце короткой ноты, проверяет ограничение уровня в обоих направлениях и отсутствие досрочного снятия голосов при выдаче одного готового кадра. Для теста XMS скрипт копирует соответствующий сборке `xmslow.bin`. Модельные часы проверяют только принимаемые решения.
 
 ### Повторный запуск отдельных тестов
@@ -119,7 +135,7 @@ python3 -B tests/dsp_pending.py "$build/fixed"
 python3 -B tests/dma_pause.py "$build/fixed"
 python3 -B tests/pcm_history.py "$build/fixed"
 python3 -B tests/pcm_tail.py "$build/fixed"
-for t in xmslow xms_release dma_high pcm_chain voice_budget irq_idle mix_cost cost_decay vmpu_odd release_budget; do
+for t in xmslow xms_release dma_high pcm_chain voice_budget irq_idle mix_cost cost_decay vmpu_odd release_budget natural_release controller_reset period_recovery first_irq; do
     python3 -B "tests/$t.py" "$build/fixed" || break
 done
 ```

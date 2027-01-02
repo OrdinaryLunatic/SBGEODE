@@ -1,10 +1,10 @@
-SBGEODE 1.0.5 for DOS
+SBGEODE 1.0.6 for DOS
 Geode AC'97 / CS5536 and CS5535
 
 MS-DOS 6.22 is the primary platform. Operation has also been confirmed
 on FreeDOS and MS-DOS 7.1.
 
-UPGRADING FROM 1.0.4, 1.0.3, 1.0.2 OR 1.0.1
+UPGRADING FROM 1.0.5, 1.0.4, 1.0.3, 1.0.2 OR 1.0.1
 
 The driver looks for CS5536 (PCI 1022:2093) first. Only if absent does it
 look for CS5535 (PCI 100B:002E). No extra switch is needed. Other sound cards

@@ -4,7 +4,7 @@ CXX := i586-pc-msdosdjgpp-g++
 NASM := nasm
 DEBUG ?= 0
 
-VERSION ?= 1.0.5
+VERSION ?= 1.0.6
 
 INCLUDES := -I./mpxplay -I./sbemu
 DEFINES := -D__DOS__ -DSBEMU -DDEBUG=$(DEBUG) -DMAIN_SBEMU_VER=\"$(VERSION)\"

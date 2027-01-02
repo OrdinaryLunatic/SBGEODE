@@ -2496,10 +2496,9 @@ static void MAIN_Interrupt()
     uint32_t isr_t0 = MAIN_TSC();
     ser_service();
 #if SBEMU_VMPU
-    {   //Geode: measure the buffer period in TSC cycles (CPU speed independent) as
-        //the minimum of 32-period averages; ISR time budget of the VMPU is derived from it
-        static uint32_t last_t0, blk_sum, period_est;
-        static int blk_n, have_t0;
+    {   // Estimate the VMPU time budget from groups of 32 audio IRQ intervals.
+        static uint32_t last_t0, blk_sum, period_est, recovery_min;
+        static uint8_t blk_n, have_t0, recovery_n; // maximum counts 32, 1 and 8
         const uint32_t nominal = 6000u * MAIN_CPUMHz;
         uint32_t d = isr_t0 - last_t0;
         last_t0 = isr_t0;
@@ -2508,6 +2507,7 @@ static void MAIN_Interrupt()
         if(!have_t0 || d < nominal/2 || d >= 2*nominal)
         {
             have_t0 = 1;
+            recovery_n = 0;
             blk_n = 0;
             blk_sum = 0;
         }
@@ -2517,8 +2517,23 @@ static void MAIN_Interrupt()
             if(++blk_n >= 32)
             {
                 uint32_t avg = blk_sum / 32;
-                if(!period_est || avg < period_est)
+                // A late IRQ on a block boundary can depress one average.
+                // Lower the estimate immediately. Raise it only after eight
+                // consecutive higher averages, by at most 1/64 of a period.
+                if(!period_est || avg <= period_est)
+                {
                     period_est = avg;
+                    recovery_n = 0;
+                }
+                else
+                {
+                    if(!recovery_n || avg < recovery_min) recovery_min = avg;
+                    if(++recovery_n == 8)
+                    {
+                        period_est = min(recovery_min, period_est + nominal/64);
+                        recovery_n = 0;
+                    }
+                }
                 blk_n = 0; blk_sum = 0;
             }
         }
